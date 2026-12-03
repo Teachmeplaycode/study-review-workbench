@@ -99,6 +99,25 @@ describe('review store recent study sets', () => {
     expect(store.currentSet.questions.map((question) => question.id)).toEqual(['q_2', 'q_1'])
   })
 
+  it('clamps the question count only after applying the complete type selection', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    const choice = studySet.questions[0]
+    studySet.questions = [
+      choice,
+      { ...choice, id: 'q_2' },
+      { ...choice, id: 'q_3', type: 'reading' },
+      { ...choice, id: 'q_4', type: 'reading' },
+    ]
+    store.currentSet = studySet
+    store.quizConfig = { ...store.quizConfig, types: ['choice'], count: 2 }
+
+    store.setQuizTypes(['reading'])
+
+    expect(store.quizConfig.count).toBe(2)
+    expect(store.availableQuizQuestions.map((question) => question.id)).toEqual(['q_3', 'q_4'])
+  })
+
   it('updates visual crop boxes on a question', () => {
     const store = useReviewStore()
     const studySet = makeStudySet()

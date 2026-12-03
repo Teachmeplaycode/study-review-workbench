@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { Play } from 'lucide-vue-next'
 import { computed } from 'vue'
+import QuestionTypePicker from '../components/QuestionTypePicker.vue'
 import { useReviewStore } from '../stores/review'
 import { PRACTICE_QUESTION_TYPES, type QuestionType, type ReviewMode } from '../types'
-import { isVisualOnlyQuestion, QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
+import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { questionTypePickerOptions } from '../services/questions/typePickerOptions'
+import { filterQuestionPool } from '../services/quiz/session'
 
 const store = useReviewStore()
 
-const typeOptions = PRACTICE_QUESTION_TYPES.map((value) => ({ label: QUESTION_TYPE_LABELS[value], value }))
+const allTypeOptions = questionTypePickerOptions(PRACTICE_QUESTION_TYPES)
 
 const reviewModeOptions: { label: string; description: string; value: ReviewMode }[] = [
   { label: '全题随机', description: '从当前启用题目中随机抽取', value: 'random' },
@@ -25,9 +28,17 @@ const currentCount = computed(() => Math.min(store.quizConfig.count, maxCount.va
 const activeModeDescription = computed(() => reviewModeOptions.find((mode) => mode.value === store.quizConfig.reviewMode)?.description ?? '')
 const typeCounts = computed(() => {
   const counts: Partial<Record<QuestionType, number>> = {}
-  for (const question of store.enabledQuestions) counts[question.type] = (counts[question.type] ?? 0) + 1
+  const config = { ...store.quizConfig, types: [...PRACTICE_QUESTION_TYPES] }
+  for (const question of filterQuestionPool(store.enabledQuestions, config, store.reviewStats)) {
+    if (!isVisualOnlyQuestion(question)) counts[question.type] = (counts[question.type] ?? 0) + 1
+  }
   return counts
 })
+const typeOptions = computed(() => allTypeOptions.flatMap((option) => {
+  const count = typeCounts.value[option.value]
+  return count ? [{ ...option, count }] : []
+}))
+const selectedTypes = computed(() => store.quizConfig.types.filter((type) => typeCounts.value[type]))
 const countPresets = computed(() => {
   const max = availableCount.value
   const presets = [10, 20, 50].filter((value) => value < max).map((value) => ({ label: String(value), value }))
@@ -48,6 +59,11 @@ function updateClozeRatio(event: Event) {
 
 function updateReviewMode(mode: ReviewMode) {
   store.setReviewMode(mode)
+}
+
+function updateTypes(types: QuestionType[]) {
+  const unavailable = store.quizConfig.types.filter((type) => !typeCounts.value[type])
+  store.setQuizTypes([...types, ...unavailable])
 }
 </script>
 
@@ -83,18 +99,14 @@ function updateReviewMode(mode: ReviewMode) {
         <p class="muted small">这份题库都是框选截图题，会直接显示截图，作答后自评。</p>
       </div>
       <div v-else class="setup-block">
-        <span class="field-label">题型</span>
-        <div class="chips">
-          <button
-            v-for="type in typeOptions"
-            :key="type.value"
-            type="button"
-            class="chip"
-            :aria-pressed="store.quizConfig.types.includes(type.value)"
-            :disabled="!typeCounts[type.value]"
-            @click="store.setTypeEnabled(type.value, !store.quizConfig.types.includes(type.value))"
-          >{{ type.label }}<span class="chip-count">{{ typeCounts[type.value] ?? 0 }}</span></button>
-        </div>
+        <QuestionTypePicker
+          v-if="typeOptions.length"
+          :model-value="selectedTypes"
+          :options="typeOptions"
+          heading="练习题型"
+          @update:model-value="updateTypes"
+        />
+        <p v-else class="muted small">当前范围内暂无可选题型。</p>
         <p v-if="hasVisualQuestions" class="muted small">图片框选题不受题型筛选影响。</p>
       </div>
 

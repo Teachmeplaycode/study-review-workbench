@@ -4,19 +4,14 @@ import { ArrowRight, BrainCircuit, Check, Loader2, Minus, Plus, Swords, Trash2, 
 import FileDrop from '../components/FileDrop.vue'
 import AiImportSettings from '../components/AiImportSettings.vue'
 import MasteryRing from '../components/MasteryRing.vue'
+import QuestionTypePicker from '../components/QuestionTypePicker.vue'
 import { useReviewStore } from '../stores/review'
-import { READING_WRITING_QUESTION_TYPES, type ImportMode, type QuestionType, type StudySet } from '../types'
-import { QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
+import { READING_WRITING_QUESTION_TYPES, type ImportMode, type StudySet } from '../types'
+import { questionTypePickerOptions } from '../services/questions/typePickerOptions'
 
 const store = useReviewStore()
 
-const typeOptions: { value: QuestionType; label: string }[] = [
-  { value: 'choice', label: '选择' },
-  { value: 'true_false', label: '判断' },
-  { value: 'blank', label: '填空' },
-  { value: 'short', label: '简答' },
-  ...READING_WRITING_QUESTION_TYPES.map((value) => ({ value, label: QUESTION_TYPE_LABELS[value] })),
-]
+const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 'short', ...READING_WRITING_QUESTION_TYPES])
 
 const materialMode = computed(() => store.importMode === 'material')
 const job = computed(() => store.aiJob)
@@ -40,11 +35,6 @@ const recent = computed(() => store.recentSets.slice(0, 5))
 function setMode(mode: ImportMode) {
   store.importMode = mode
   if (mode === 'material') store.aiImportEnabled = true
-}
-
-function toggleType(type: QuestionType) {
-  const types = store.materialOptions.types
-  store.materialOptions.types = types.includes(type) ? (types.length > 1 ? types.filter((item) => item !== type) : types) : [...types, type]
 }
 
 function stepPerPoint(delta: number) {
@@ -131,16 +121,7 @@ onMounted(() => {
             <button type="button" aria-label="增加" :disabled="store.materialOptions.perPoint >= 4" @click="stepPerPoint(1)"><Plus :size="14" /></button>
             <span>道题</span>
           </div>
-          <div class="chips" role="group" aria-label="出题题型">
-            <button
-              v-for="item in typeOptions"
-              :key="item.value"
-              type="button"
-              class="chip"
-              :aria-pressed="store.materialOptions.types.includes(item.value)"
-              @click="toggleType(item.value)"
-            >{{ item.label }}</button>
-          </div>
+          <QuestionTypePicker v-model="store.materialOptions.types" :options="typeOptions" heading="出题题型" required />
         </div>
         <div v-else-if="!store.importing" class="composer-options">
           <label class="check"><input v-model="store.aiImportEnabled" type="checkbox" /> 用 AI 整理题干、选项和答案</label>

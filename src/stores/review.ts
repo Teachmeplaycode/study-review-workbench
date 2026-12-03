@@ -689,15 +689,8 @@ export const useReviewStore = defineStore('review', {
       this.unlockTo(2)
     },
 
-    setTypeEnabled(type: QuestionType, enabled: boolean) {
-      if (enabled && !this.quizConfig.types.includes(type)) {
-        this.quizConfig.types.push(type)
-      }
-
-      if (!enabled) {
-        this.quizConfig.types = this.quizConfig.types.filter((item) => item !== type)
-      }
-
+    setQuizTypes(types: QuestionType[]) {
+      this.quizConfig.types = types
       this.clampQuizCount()
     },
 
