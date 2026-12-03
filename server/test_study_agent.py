@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from server.ai_import import AiImportService, AiSettingsInput
@@ -146,7 +147,8 @@ def test_material_import_preserves_selected_questions_when_other_rows_are_invali
     asyncio.run(run())
 
 
-def test_material_import_saves_notes_when_no_selected_questions_survive_repair(tmp_path):
+@pytest.mark.parametrize("generator", ["api", "ollama"])
+def test_material_import_saves_notes_when_question_generation_cannot_be_repaired(tmp_path, generator):
     async def run():
         question_requests = 0
 
@@ -156,13 +158,17 @@ def test_material_import_saves_notes_when_no_selected_questions_survive_repair(t
             system = payload['messages'][0]['content']
             if system == QUESTION_PROMPT:
                 question_requests += 1
+                if generator == "ollama":
+                    return httpx.Response(500, json={"error": "prediction aborted, token repeat limit reached"})
                 content = {'questions': [{'type': 'listening', 'stem': '听录音选出答案。', 'answer': 'B', 'knowledgeIds': ['k1']}], 'hasMore': False}
             else:
                 content = reply(system, '')
-            return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
+            message = {"content": json.dumps(content)}
+            response = {"message": message} if generator == "ollama" else {"choices": [{"message": message}]}
+            return httpx.Response(200, json=response)
 
         service = AiImportService(tmp_path / 'ai.sqlite', transport=httpx.MockTransport(handler))
-        service.save_settings(AiSettingsInput(apiKey='mock-test-key'))
+        service.save_settings(AiSettingsInput(apiKey='mock-test-key', generator=generator))
         job = await service.create_job('听力技巧.txt', '听前预读选项。', 'material', {'types': ['writing']})
         await service.tasks[job['id']]
         done = service.get_job(job['id'])

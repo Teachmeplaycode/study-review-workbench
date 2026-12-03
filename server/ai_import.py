@@ -401,6 +401,11 @@ async def chat_json(client, settings, system, parts, instruction, parse):
             })
             if response.status_code == 404:
                 raise ValueError(f"本地模型 {settings['ollamaModel']} 未安装，请运行 ollama pull {settings['ollamaModel']}")
+            if response.status_code == 500 and "token repeat limit reached" in response.text.lower():
+                if attempt:
+                    raise ModelOutputError("本地模型因重复生成而中断，当前结果未导入")
+                messages.append({"role": "user", "content": "上次生成因重复内容中断。请精简输出，避免重复，按要求返回完整 JSON。"})
+                continue
             response.raise_for_status()
             payload = response.json()
             if payload.get("done_reason") == "length":
