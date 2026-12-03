@@ -1,0 +1,123 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { CornerDownLeft, Lightbulb, Loader2, PenLine, Sparkles, X } from 'lucide-vue-next'
+import type { QuizQuestion } from '../types'
+import { useReviewStore } from '../stores/review'
+import { requestAssist } from '../services/assist/answerAssist'
+
+const props = defineProps<{ question: QuizQuestion; value: string | string[] | undefined }>()
+const emit = defineEmits<{ insert: [text: string] }>()
+
+const store = useReviewStore()
+const hints = ref<{ level: number; text: string }[]>([])
+const suggestion = ref('')
+const busy = ref<'hint' | 'complete' | null>(null)
+const error = ref('')
+// Hints and continuations run independently: a pause-triggered continuation must not cancel a hint.
+const controllers: Partial<Record<'hint' | 'complete', AbortController>> = {}
+let timer: ReturnType<typeof setTimeout> | undefined
+
+const isShort = computed(() => props.question.type === 'short')
+const text = computed(() => (Array.isArray(props.value) ? props.value.map((item, index) => `第${index + 1}空：${item || '（空）'}`).join('；') : props.value ?? ''))
+const nextLevel = computed(() => Math.min(3, hints.value.length + 1))
+const context = computed(() => store.knowledgeContext(props.question))
+
+async function call(mode: 'hint' | 'complete') {
+  controllers[mode]?.abort()
+  const controller = new AbortController()
+  controllers[mode] = controller
+  busy.value = mode
+  error.value = ''
+  try {
+    const result = await requestAssist({
+      mode,
+      question: props.question,
+      userAnswer: text.value,
+      level: nextLevel.value,
+      context: context.value,
+      signal: controller.signal,
+    })
+    if (mode === 'hint') {
+      hints.value = [...hints.value, { level: nextLevel.value, text: result || '暂时没有更好的提示' }]
+      store.recordHint(props.question.id)
+    } else {
+      suggestion.value = result
+    }
+  } catch (cause) {
+    if ((cause as Error).name !== 'AbortError') error.value = cause instanceof Error ? cause.message : '本地辅助暂时不可用'
+  } finally {
+    if (controllers[mode] === controller) {
+      controllers[mode] = undefined
+      busy.value = controllers.hint ? 'hint' : controllers.complete ? 'complete' : null
+    }
+  }
+}
+
+function accept() {
+  if (!suggestion.value) return false
+  emit('insert', suggestion.value)
+  store.recordHint(props.question.id)
+  suggestion.value = ''
+  return true
+}
+
+function dismiss() {
+  controllers.complete?.abort()
+  suggestion.value = ''
+}
+
+// Pause-triggered continuation for short answers, mirroring the code editor's ghost text.
+watch(() => props.value, (value, previous) => {
+  clearTimeout(timer)
+  if (suggestion.value && value !== previous) suggestion.value = ''
+  if (!store.assist.enabled || !store.assist.autoComplete || !isShort.value || typeof value !== 'string') return
+  if (value.trim().length < 6 || /[。.!?！？]\s*$/.test(value)) return
+  timer = setTimeout(() => { void call('complete') }, 1400)
+})
+
+watch(() => props.question.id, () => {
+  dismiss()
+  controllers.hint?.abort()
+  clearTimeout(timer)
+  hints.value = []
+  error.value = ''
+})
+
+onBeforeUnmount(() => {
+  clearTimeout(timer)
+  controllers.hint?.abort()
+  controllers.complete?.abort()
+})
+
+defineExpose({ accept, dismiss, hasSuggestion: () => Boolean(suggestion.value) })
+</script>
+
+<template>
+  <section class="answer-assist" aria-label="本地模型辅助">
+    <header>
+      <span class="assist-title"><Sparkles :size="14" /> 本地提示 <span class="muted">· {{ store.assistStatus?.defaultModel || 'Ollama' }}</span></span>
+      <span v-if="store.hintUsage[question.id]" class="muted small">已用 {{ store.hintUsage[question.id] }} 次，本题计分 ×{{ Math.max(0.4, 1 - 0.15 * store.hintUsage[question.id]).toFixed(2) }}</span>
+    </header>
+
+    <div v-if="suggestion" class="assist-ghost" role="status">
+      <p><span class="assist-ghost__typed">…{{ text.slice(-14) }}</span><mark>{{ suggestion }}</mark></p>
+      <button type="button" class="mini-command" @click="accept"><CornerDownLeft :size="13" /> 接受 <kbd>Tab</kbd></button>
+      <button type="button" class="mini-command" aria-label="忽略续写" @click="dismiss"><X :size="13" /></button>
+    </div>
+
+    <ol v-if="hints.length" class="assist-hints">
+      <li v-for="hint in hints" :key="hint.level"><span class="hint-level">{{ hint.level }}</span>{{ hint.text }}</li>
+    </ol>
+
+    <p v-if="busy" class="muted small"><Loader2 :size="13" class="spin" /> {{ busy === 'hint' ? '正在想提示…' : '正在续写…' }}</p>
+    <p v-if="error" class="error-line" role="alert">{{ error }}</p>
+
+    <footer>
+      <button type="button" class="mini-command" :disabled="Boolean(busy) || hints.length >= 3" @click="call('hint')">
+        <Lightbulb :size="13" /> {{ hints.length >= 3 ? '提示已用完' : hints.length ? '更具体一点' : '给个提示' }}
+      </button>
+      <button v-if="isShort" type="button" class="mini-command" :disabled="Boolean(busy)" @click="call('complete')"><PenLine :size="13" /> 续写一句</button>
+      <small class="muted small">每用一次提示，本题计分 ×0.85</small>
+    </footer>
+  </section>
+</template>

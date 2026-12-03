@@ -1,14 +1,9 @@
 <script setup lang="ts">
-import { BookOpen, Image, Play, Shuffle } from 'lucide-vue-next'
+import { Play } from 'lucide-vue-next'
 import { computed } from 'vue'
-import TypewriterText from '../components/TypewriterText.vue'
 import { useReviewStore } from '../stores/review'
 import type { QuestionType, ReviewMode } from '../types'
 import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
-
-defineProps<{
-  active: boolean
-}>()
 
 const store = useReviewStore()
 
@@ -17,6 +12,7 @@ const typeOptions: { label: string; value: QuestionType }[] = [
   { label: '判断题', value: 'true_false' },
   { label: '填空题', value: 'blank' },
   { label: '简答题', value: 'short' },
+  { label: '编程题', value: 'code' },
 ]
 
 const reviewModeOptions: { label: string; description: string; value: ReviewMode }[] = [
@@ -31,10 +27,22 @@ const onlyVisualQuestions = computed(() => store.enabledQuestions.length > 0 && 
 const hasVisualQuestions = computed(() => visualAvailableCount.value > 0)
 const maxCount = computed(() => Math.max(1, availableCount.value))
 const currentCount = computed(() => Math.min(store.quizConfig.count, maxCount.value))
-const countLabel = computed(() => {
-  if (availableCount.value === 0) return '暂无可抽题'
-  return `${Math.min(store.quizConfig.count, availableCount.value)} / ${availableCount.value}`
+
+const activeModeDescription = computed(() => reviewModeOptions.find((mode) => mode.value === store.quizConfig.reviewMode)?.description ?? '')
+const typeCounts = computed(() => {
+  const counts: Partial<Record<QuestionType, number>> = {}
+  for (const question of store.enabledQuestions) counts[question.type] = (counts[question.type] ?? 0) + 1
+  return counts
 })
+const countPresets = computed(() => {
+  const max = availableCount.value
+  const presets = [10, 20, 50].filter((value) => value < max).map((value) => ({ label: String(value), value }))
+  return [...presets, { label: `全部 ${max}`, value: max }]
+})
+
+function setCount(value: number) {
+  store.quizConfig.count = Math.max(1, Math.min(value, availableCount.value))
+}
 
 function updateCount(event: Event) {
   store.quizConfig.count = Number((event.target as HTMLInputElement).value)
@@ -50,114 +58,73 @@ function updateReviewMode(mode: ReviewMode) {
 </script>
 
 <template>
-  <section class="slide surface-cold">
-    <div class="slide-inner setup-grid">
-      <div class="side-copy">
-        <span class="section-label">Quiz Setup</span>
-        <TypewriterText as="h2" text="按这次复习的强度抽题" :active="active" :duration="1.2" />
-        <TypewriterText
-          as="p"
-          text="文本题按题型和复盘队列抽取；OCR 框选题直接显示裁剪图，提交后自评。"
-          :active="active"
-          :delay="0.42"
-          :duration="1.35"
-        />
+  <section class="setup-page">
+    <div class="setup-card card">
+      <header class="setup-card__head">
+        <h1>开始一轮练习</h1>
+        <p class="muted">从「{{ store.currentSet?.title }}」里可用的 {{ availableCount }} 道题中抽取。</p>
+      </header>
+
+      <div class="setup-block">
+        <div class="setup-block__row">
+          <span class="field-label">题量</span>
+          <span class="count-display"><output class="metric-lg">{{ availableCount ? currentCount : 0 }}</output><span class="muted"> / {{ availableCount }}</span></span>
+        </div>
+        <input type="range" min="1" :max="maxCount" :value="currentCount" :disabled="availableCount === 0" aria-label="题量" @input="updateCount" />
+        <div class="chips">
+          <button v-for="preset in countPresets" :key="preset.label" type="button" class="chip" :aria-pressed="currentCount === preset.value" :disabled="!availableCount" @click="setCount(preset.value)">{{ preset.label }}</button>
+        </div>
       </div>
 
-      <div class="setup-panel">
-        <section>
-          <header>
-            <Shuffle :size="18" />
-            <strong>题量</strong>
-          </header>
-          <input
-            type="range"
-            min="1"
-            :max="maxCount"
-            :value="currentCount"
-            :disabled="availableCount === 0"
-            @input="updateCount"
-          />
-          <div class="range-row">
-            <span>1</span>
-            <strong>{{ countLabel }}</strong>
-            <span>{{ availableCount }}</span>
-          </div>
-        </section>
+      <div class="setup-block">
+        <span class="field-label">顺序</span>
+        <div class="segmented segmented--wide" role="radiogroup" aria-label="抽题顺序">
+          <button v-for="mode in reviewModeOptions" :key="mode.value" type="button" role="radio" :aria-checked="store.quizConfig.reviewMode === mode.value" :class="{ active: store.quizConfig.reviewMode === mode.value }" @click="updateReviewMode(mode.value)">{{ mode.label }}</button>
+        </div>
+        <p class="muted small">{{ activeModeDescription }}。目前有 {{ store.reviewQueueCount }} 道题需要复盘。</p>
+      </div>
 
-        <section>
-          <header>
-            <BookOpen :size="18" />
-            <strong>复习队列</strong>
-          </header>
-          <div class="mode-grid">
-            <button
-              v-for="mode in reviewModeOptions"
-              :key="mode.value"
-              type="button"
-              :class="{ active: store.quizConfig.reviewMode === mode.value }"
-              @click="updateReviewMode(mode.value)"
-            >
-              <strong>{{ mode.label }}</strong>
-              <span>{{ mode.description }}</span>
-            </button>
-          </div>
-          <p class="setup-hint">当前需复盘 {{ store.reviewQueueCount }} 题；选择“只练错题”时会自动排除已经练对的题。</p>
-        </section>
+      <div v-if="onlyVisualQuestions" class="setup-block">
+        <span class="field-label">图片题</span>
+        <p class="muted small">这份题库都是框选截图题，会直接显示截图，作答后自评。</p>
+      </div>
+      <div v-else class="setup-block">
+        <span class="field-label">题型</span>
+        <div class="chips">
+          <button
+            v-for="type in typeOptions"
+            :key="type.value"
+            type="button"
+            class="chip"
+            :aria-pressed="store.quizConfig.types.includes(type.value)"
+            :disabled="!typeCounts[type.value]"
+            @click="store.setTypeEnabled(type.value, !store.quizConfig.types.includes(type.value))"
+          >{{ type.label }}<span class="chip-count">{{ typeCounts[type.value] ?? 0 }}</span></button>
+        </div>
+        <p v-if="hasVisualQuestions" class="muted small">图片框选题不受题型筛选影响。</p>
+      </div>
 
-        <section v-if="onlyVisualQuestions" class="visual-setup-note">
-          <header>
-            <Image :size="18" />
-            <strong>图片题</strong>
-          </header>
-          <p>当前题库都是 OCR 框选题，抽题会直接显示用户调整后的裁剪图，不需要题型筛选和挖空设置。</p>
-        </section>
+      <div v-if="!onlyVisualQuestions" class="setup-block">
+        <label class="switch-row">
+          <span>
+            <span class="field-label">挖空默写</span>
+            <span class="muted small">把部分简答题改成关键词填空，用来背定义</span>
+          </span>
+          <input v-model="store.quizConfig.enableCloze" type="checkbox" class="switch-input" />
+        </label>
+        <div v-if="store.quizConfig.enableCloze" class="setup-block__row">
+          <span class="muted small">挖空密度</span>
+          <input type="range" min="0.2" max="0.35" step="0.01" :value="store.quizConfig.clozeRatio" aria-label="挖空密度" @input="updateClozeRatio" />
+          <span class="num">{{ Math.round(store.quizConfig.clozeRatio * 100) }}%</span>
+        </div>
+      </div>
 
-        <section v-else>
-          <header>
-            <strong>题型</strong>
-          </header>
-          <div class="toggle-grid">
-            <label v-for="type in typeOptions" :key="type.value">
-              <input
-                type="checkbox"
-                :checked="store.quizConfig.types.includes(type.value)"
-                @change="store.setTypeEnabled(type.value, ($event.target as HTMLInputElement).checked)"
-              />
-              <span>{{ type.label }}</span>
-            </label>
-          </div>
-          <p v-if="hasVisualQuestions" class="setup-hint">图片框选题会保留在抽题池中，不受题型开关影响。</p>
-        </section>
-
-        <section v-if="!onlyVisualQuestions">
-          <header>
-            <strong>挖空默写</strong>
-          </header>
-          <label class="toggle-row">
-            <input v-model="store.quizConfig.enableCloze" type="checkbox" />
-            <span>将部分简答题改造成关键词挖空</span>
-          </label>
-          <input
-            type="range"
-            min="0.2"
-            max="0.35"
-            step="0.01"
-            :value="store.quizConfig.clozeRatio"
-            :disabled="!store.quizConfig.enableCloze"
-            @input="updateClozeRatio"
-          />
-          <div class="range-row">
-            <span>轻量</span>
-            <strong>{{ Math.round(store.quizConfig.clozeRatio * 100) }}%</strong>
-            <span>密集</span>
-          </div>
-        </section>
-
-        <button class="btn-dark wide" type="button" :disabled="availableCount === 0" @click="store.startQuiz">
+      <footer class="setup-card__foot">
+        <button class="btn-dark btn-lg" type="button" :disabled="availableCount === 0" @click="store.startQuiz()">
           <Play :size="18" /> 开始作答
         </button>
-      </div>
+        <button v-if="store.quizQuestions.length && !store.results.length" class="btn-outline btn-lg" type="button" @click="store.unlockTo(3)">回到进行中的一轮</button>
+      </footer>
     </div>
   </section>
 </template>

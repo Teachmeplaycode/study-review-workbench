@@ -1,4 +1,5 @@
 import type { ParsedQuestion, QuestionOption, QuestionType } from '../../types'
+import { parseAnnotatedQuestions } from './annotatedQuestions'
 
 type Block = {
   title: string
@@ -31,6 +32,10 @@ const QUESTION_HINTS = [
 export function parseQuestions(input: string): ParsedQuestion[] {
   const text = normalizeSource(input)
   if (!text) return []
+  if (/^\s*(?:参考答案|答案|回答|答)\s*[:：]/m.test(text)) {
+    const annotated = parseAnnotatedQuestions(text)
+    if (annotated.length) return annotated
+  }
 
   const blocks = splitNumberedBlocks(text)
   const parsed = blocks.length > 0 ? parseBlocks(blocks) : parseUnnumbered(text)

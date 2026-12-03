@@ -26,7 +26,7 @@ export function mergeOcrPages(existingPages: OcrPage[], incomingPages: OcrPage[]
 }
 
 export function hasAnswer(value: string | string[] | undefined): boolean {
-  if (Array.isArray(value)) return value.some((item) => item.trim().length > 0)
+  if (Array.isArray(value)) return value.length > 0 && value.every((item) => item.trim().length > 0)
   return Boolean(value?.trim())
 }
 

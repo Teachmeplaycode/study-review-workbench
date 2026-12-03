@@ -37,3 +37,18 @@ The Vite app proxies `/api` to `http://127.0.0.1:8787`. PDF and image files use 
 By default the backend uses RapidOCR for faster local startup. Set `REVIEW_OCR_ENGINE=paddle` to force PaddleOCR. Paddle mode uses the faster PP-OCRv5 mobile models by default; override with `REVIEW_OCR_DET_MODEL` and `REVIEW_OCR_REC_MODEL` if you want the heavier server models.
 
 Browser OCR fallback uses `onnxruntime-web` as a lazy-loaded client runtime. The backend exposes `/api/ocr/browser/manifest` and `/api/ocr/browser/models/{filename}` from `.models\web-ocr`; the frontend only adopts browser OCR results after user confirmation.
+
+## AI question import
+
+Install `requirements-core.txt` for the DeepSeek workflow without local OCR model downloads. `ai_import.py` provides local credential settings, persistent background import jobs, text batching, image input, PDF Files API integration, cancellation and strict question validation.
+
+- `GET /api/ai/settings`
+- `PUT /api/ai/settings`
+- `POST /api/ai/imports` with a multipart `file`
+- `POST /api/ai/imports/text` with `text` and `sourceFile`
+- `GET /api/ai/imports/{job_id}`
+- `POST /api/ai/imports/{job_id}/cancel`
+
+The server uses the `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL` and `DEEPSEEK_MODEL` environment variables until settings are explicitly saved. Saved keys are never included in settings responses. AI jobs are serialized to avoid unbounded simultaneous model calls. Job results are retained locally for seven days and interrupted jobs become retryable failures after restart.
+
+On macOS and Linux, runtime files stay under the project. Set `REVIEW_RUNTIME_ROOT` to override the location. Start both services with `npm run dev:all` or just the backend with `npm run server:dev`.

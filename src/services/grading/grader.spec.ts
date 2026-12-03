@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { QuizQuestion } from '../../types'
-import { gradeQuestion } from './grader'
+import type { CodeReview, CodeSubmission, QuizQuestion } from '../../types'
+import { gradeQuestion, isScoreIncluded, summarizeScore } from './grader'
 
 const baseQuestion: QuizQuestion = {
   id: 'q1',
@@ -16,6 +16,34 @@ const baseQuestion: QuizQuestion = {
 }
 
 describe('gradeQuestion', () => {
+  it('accepts equivalent answers without treating aliases as separate blanks', () => {
+    const question: QuizQuestion = { ...baseQuestion, type: 'blank', sourceType: 'blank', answer: '标准化（归一化）', blankAnswers: [['标准化', '归一化']] }
+    expect(gradeQuestion(question, ['归一化']).status).toBe('correct')
+    expect(gradeQuestion(question, ['错误']).status).toBe('wrong')
+  })
+
+  it('grades multiple choices independent of selection order', () => {
+    expect(gradeQuestion({ ...baseQuestion, type: 'choice', answer: 'AC' }, ['C', 'A']).status).toBe('correct')
+    expect(gradeQuestion({ ...baseQuestion, type: 'choice', answer: 'AC' }, ['A']).status).toBe('wrong')
+  })
+
+  it('keeps code and missing answers for self assessment', () => {
+    expect(gradeQuestion({ ...baseQuestion, type: 'code' }, 'print(1)').status).toBe('review')
+    expect(gradeQuestion({ ...baseQuestion, answer: '' }, '').status).toBe('review')
+  })
+
+  it('includes a verdict in the quiz score only for the submitted version of the code', () => {
+    const question: QuizQuestion = { ...baseQuestion, type: 'code', sourceType: 'code', programming: {
+      language: 'python', tests: [{ input: '', expected: '1', public: true }, { input: '2', expected: '2', public: false }],
+    } }
+    const submission: CodeSubmission = { language: 'python', source: 'print(1)', result: {
+      verdict: 'wrong_answer', passed: 1, total: 2, durationMs: 20, cases: [],
+    } }
+    const grade = gradeQuestion(question, 'print(1)', submission)
+    expect(grade.status).toBe('partial')
+    expect(summarizeScore([grade])).toBe(50)
+    expect(gradeQuestion(question, 'print(2)', submission).codeResult).toBeUndefined()
+  })
   it('grades choice questions by exact normalized answer', () => {
     const question: QuizQuestion = {
       ...baseQuestion,
@@ -70,5 +98,18 @@ describe('gradeQuestion', () => {
     expect(result.status).toBe('review')
     expect(result.score).toBe(0)
     expect(result.detail).toContain('自评')
+  })
+})
+
+describe('AI-reviewed code', () => {
+  const question = { id: 'c1', type: 'code', stem: '训练模型', options: [], answer: '', raw: '', confidence: 1, warnings: [], enabled: true, sourceType: 'code', programming: { language: 'python', tests: [] } } as unknown as QuizQuestion
+  const review = { verdict: 'partial', score: 60, summary: '缺少标准化', requirements: [], issues: [], suggestion: '', run: null, model: 'm', reviewedAt: 1, source: 'print(1)', language: 'python' } as CodeReview
+
+  it('scores from the review only while the code is unchanged', () => {
+    const graded = gradeQuestion(question, 'print(1)', undefined, review)
+    expect(graded.status).toBe('partial')
+    expect(graded.score).toBeCloseTo(0.6)
+    expect(isScoreIncluded(graded)).toBe(true)
+    expect(gradeQuestion(question, 'print(2)', undefined, review).status).toBe('review')
   })
 })

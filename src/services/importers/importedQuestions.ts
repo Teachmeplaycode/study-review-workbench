@@ -8,6 +8,7 @@ import {
 } from './ocrVisuals'
 
 export function buildQuestionsFromImport(imported: ImportedText): ParsedQuestion[] {
+  if (imported.questions) return imported.questions
   if (!imported.ocr) return parseQuestions(imported.text)
   if (imported.ocr.sourceKind === 'image') return imagePagesToQuestions(imported.ocr.pages)
   return buildQuestionsFromOcrPages(

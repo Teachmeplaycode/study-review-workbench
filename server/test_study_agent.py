@@ -1,0 +1,160 @@
+import asyncio
+import json
+
+import httpx
+from fastapi.testclient import TestClient
+
+from server.ai_import import AiImportService, AiSettingsInput
+from server.answer_assist import AssistInput, clean_output, redact, secrets_for
+from server.main import app
+from server.study_agent import KNOWLEDGE_PROMPT, LINK_PROMPT, QUESTION_PROMPT, FROM_QUESTIONS_PROMPT, chunk_material, merge_points, parse_points, resolve_title_links
+
+POINTS = {"points": [
+    {"title": "归一化", "chapter": "数据预处理", "summary": "归一化把特征缩放到 [0,1] 区间。", "keyPoints": ["公式为 (x-min)/(max-min)", "对异常值敏感"],
+     "terms": ["[0,1]", "异常值", "不存在的术语"], "importance": 3, "related": ["标准化"], "prerequisites": []},
+    {"title": "标准化", "summary": "标准化让特征均值为 0、方差为 1。", "keyPoints": ["公式为 (x-μ)/σ"], "terms": ["均值"], "importance": 2,
+     "related": ["归一化"], "prerequisites": ["均值与方差"]},
+    {"title": "均值与方差", "summary": "均值描述中心，方差描述离散程度。", "keyPoints": ["方差是偏差平方的均值"], "terms": ["离散程度"], "importance": 1},
+], "hasMore": False}
+
+
+def question_batch(user_text):
+    refs = [ref for ref in ("k1", "k2", "k3") if f'"id": "{ref}"' in user_text]
+    return {"questions": [{"type": "blank", "stem": f"{ref} 对应的缩放区间是______。", "options": [], "answer": "[0,1]", "blankAnswers": [["[0,1]"]],
+                           "answerSource": "ai", "sourceLabel": "归一化", "knowledgeIds": [ref]} for ref in refs], "hasMore": False}
+
+
+def reply(system, user_text):
+    if system == KNOWLEDGE_PROMPT:
+        return POINTS
+    if system == LINK_PROMPT:
+        return {"links": [{"from": "k3", "to": "k1", "type": "prerequisite"}, {"from": "k1", "to": "k9", "type": "related"}]}
+    if system == QUESTION_PROMPT:
+        return question_batch(user_text)
+    if system == FROM_QUESTIONS_PROMPT:
+        return {"points": [{**POINTS["points"][0], "questionIds": ["q1", "q2", "q99"]}], "hasMore": False}
+    raise AssertionError("unexpected prompt")
+
+
+def deepseek_handler(seen):
+    def handler(request):
+        payload = json.loads(request.content)
+        system = payload["messages"][0]["content"]
+        user_text = "\n".join(part.get("text", "") for part in payload["messages"][1]["content"])
+        seen.append(system)
+        content = json.dumps(reply(system, user_text), ensure_ascii=False)
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+    return handler
+
+
+def test_parse_points_keeps_only_terms_present_in_text():
+    point = parse_points(json.dumps(POINTS))["points"][0]
+    assert point["terms"] == ["[0,1]", "异常值"]
+    assert point["importance"] == 3
+
+
+def test_merge_and_title_links_dedupe_and_resolve():
+    points = merge_points([], parse_points(json.dumps(POINTS))["points"])
+    merge_points(points, [{**parse_points(json.dumps(POINTS))["points"][0], "keyPoints": ["新的要点"]}])
+    assert len(points) == 3
+    assert "新的要点" in points[0]["keyPoints"]
+    resolve_title_links(points)
+    ids = {p["title"]: p["id"] for p in points}
+    assert points[1]["prerequisites"] == [ids["均值与方差"]]
+    assert points[0]["related"] == [ids["标准化"]]
+
+
+def test_chunk_material_splits_prose_on_headings():
+    text = "\n".join(f"## 第{i}节\n" + "内容。" * 400 for i in range(6))
+    chunks = chunk_material(text, target=2000)
+    assert len(chunks) > 1
+    assert sum(chunk.count("## 第") for chunk in chunks) == 6
+
+
+def test_material_job_builds_knowledge_graph_and_linked_questions(tmp_path):
+    async def run():
+        seen = []
+        service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(deepseek_handler(seen)))
+        service.save_settings(AiSettingsInput(apiKey="mock-test-key"))
+        job = await service.create_job("notes.md", "# 数据预处理\n归一化与标准化。", "material", {"perPoint": 1})
+        await service.tasks[job["id"]]
+        done = service.get_job(job["id"])
+        assert done["status"] == "complete", done["error"]
+        knowledge = done["result"]["knowledge"]
+        ids = {p["title"]: p["id"] for p in knowledge}
+        # The link pass adds k3 -> k1 as a prerequisite and drops the invented k9 edge.
+        assert ids["均值与方差"] in next(p for p in knowledge if p["title"] == "归一化")["prerequisites"]
+        questions = done["result"]["questions"]
+        assert len(questions) == 3
+        assert {q["knowledgeIds"][0] for q in questions} == set(ids.values())
+        assert not any("AI 生成" in w for q in questions for w in q["warnings"])
+        assert seen == [KNOWLEDGE_PROMPT, LINK_PROMPT, QUESTION_PROMPT]
+    asyncio.run(run())
+
+
+def test_local_generator_needs_no_api_key_and_calls_ollama(tmp_path):
+    async def run():
+        paths = []
+
+        def handler(request):
+            payload = json.loads(request.content)
+            paths.append(request.url.path)
+            assert payload["format"] == "json" and payload["think"] is False
+            content = json.dumps(reply(payload["messages"][0]["content"], payload["messages"][1]["content"]), ensure_ascii=False)
+            return httpx.Response(200, json={"message": {"content": content}, "done_reason": "stop"})
+
+        service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(handler))
+        service.save_settings(AiSettingsInput(apiKey="", generator="ollama"))
+        job = await service.create_job("notes.txt", "归一化", "material")
+        await service.tasks[job["id"]]
+        assert service.get_job(job["id"])["status"] == "complete"
+        assert set(paths) == {"/api/chat"}
+        image = await service.create_job("page.png", b"png", "material")
+        await service.tasks[image["id"]]
+        assert "云端 API" in service.get_job(image["id"])["error"]
+    asyncio.run(run())
+
+
+def test_knowledge_mode_maps_existing_questions(tmp_path):
+    async def run():
+        service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(deepseek_handler([])))
+        service.save_settings(AiSettingsInput(apiKey="mock-test-key"))
+        questions = [{"id": "real_a", "stem": "归一化区间？", "answer": "[0,1]"}, {"id": "real_b", "stem": "异常值影响？", "answer": "敏感"}]
+        job = await service.create_job("题库", questions, "knowledge")
+        await service.tasks[job["id"]]
+        result = service.get_job(job["id"])["result"]
+        point_id = result["knowledge"][0]["id"]
+        assert result["questionLinks"] == {"real_a": [point_id], "real_b": [point_id]}
+    asyncio.run(run())
+
+
+def test_hint_redacts_answers_but_completion_keeps_text():
+    data = AssistInput(mode="hint", type="blank", stem="缩放区间是____", reference="[0,1]", accepted=[["零到一", "[0,1]"]])
+    assert "零到一" not in clean_output("提示：答案是零到一", data)
+    assert "▢" in redact("就是 [0,1] 吧", secrets_for(data))
+    short = AssistInput(mode="complete", type="short", stem="?", reference="对异常值敏感，因为依赖最大最小值", userAnswer="归一化")
+    assert clean_output("归一化对异常值敏感\n多余", short) == "对异常值敏感"
+    assert clean_output("对异常值更敏感；标准化受影响较小。", short) == "对异常值更敏感；"
+    spaced = AssistInput(mode="hint", type="blank", stem="?", reference="[0,1]", accepted=[["0到1"]], level=3)
+    assert "0 到 1" not in clean_output("数据被压缩到 0 到 1 之间", spaced)
+
+
+def test_assist_status_reports_unavailable_ollama(monkeypatch):
+    import server.answer_assist as assist
+    monkeypatch.setattr(assist, "OLLAMA_URL", "http://127.0.0.1:9")
+    with TestClient(app) as client:
+        body = client.get("/api/assist/status").json()
+    assert body["available"] is False
+
+
+def test_small_model_shapes_are_coerced_not_rejected():
+    from server.ai_import import normalize_batch
+    raw = json.dumps({"questions": [
+        {"type": "choice", "stem": "归一化区间？", "options": ["A. [0,1]", "B、[-1,1]", "C) 任意"], "answer": ["A"], "answerSource": "ai"},
+        {"type": "true_false", "stem": "归一化对异常值敏感。", "options": ["√", "×"], "answer": "正确", "answerSource": "ai"},
+        {"type": "blank", "stem": "分成____份，对异常值____。", "options": None, "answer": ["k", "敏感"], "blankAnswers": ["k", "敏感"], "answerSource": "ai"},
+    ], "hasMore": False}, ensure_ascii=False)
+    choice, judge, blank = normalize_batch(raw, generated=True)["questions"]
+    assert [o["label"] for o in choice["options"]] == ["A", "B", "C"] and choice["options"][1]["text"] == "[-1,1]"
+    assert judge["answer"] == "√" and judge["options"] == []
+    assert blank["blankAnswers"] == [["k"], ["敏感"]] and blank["answer"] == "k；敏感"

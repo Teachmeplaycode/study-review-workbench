@@ -27,6 +27,8 @@ def build_question_candidates(
     content_lines = [line for line in sorted(lines, key=lambda item: (item.box.y, item.box.x)) if is_content_line(line)]
     if not content_lines:
         return []
+    if all(INSTRUCTION_RE.search(line.text) for line in content_lines):
+        return []
 
     section_index = first_question_section_index(content_lines)
     scan_start = section_index + 1 if section_index >= 0 else 0

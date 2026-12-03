@@ -4,6 +4,8 @@ import { CheckCircle2, Eye, RotateCcw, XCircle } from 'lucide-vue-next'
 import type { GradeStatus, GradedQuestion } from '../types'
 import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import CodeRunPanel from './CodeRunPanel.vue'
+import CodeReviewPanel from './CodeReviewPanel.vue'
 
 const props = defineProps<{
   result: GradedQuestion
@@ -17,13 +19,26 @@ const emit = defineEmits<{
 }>()
 
 const visualOnly = computed(() => isVisualOnlyQuestion(props.result.question))
+const canSelfAssess = computed(() => !props.result.codeResult && (visualOnly.value || props.result.question.type === 'code' || props.result.question.type === 'short' || !props.result.question.answer.trim()))
+const codeParts = computed(() => {
+  const text = props.result.expectedAnswer
+  const parts: { code: boolean; text: string }[] = []
+  let cursor = 0
+  for (const match of text.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
+    if (match.index > cursor) parts.push({ code: false, text: text.slice(cursor, match.index).trim() })
+    parts.push({ code: true, text: match[1].trimEnd() })
+    cursor = match.index + match[0].length
+  }
+  if (cursor < text.length) parts.push({ code: parts.length === 0, text: text.slice(cursor).trim() })
+  return parts.filter((part) => part.text)
+})
 
 function answerText(value: string | string[]): string {
   return Array.isArray(value) ? value.join(' / ') : value
 }
 
 function statusLabel(status: GradeStatus): string {
-  if (visualOnly.value) {
+  if (!props.result.codeResult && (visualOnly.value || props.result.question.type === 'code' || !props.result.question.answer.trim())) {
     const visualLabels = {
       correct: '已掌握',
       partial: '部分掌握',
@@ -63,7 +78,7 @@ function isExpectedOption(label: string): boolean {
     <header>
       <span class="mono">{{ String(props.index + 1).padStart(2, '0') }}</span>
       <strong>{{ statusLabel(props.result.status) }}</strong>
-      <span v-if="visualOnly">自评</span>
+      <span v-if="canSelfAssess && !props.result.codeReview && (visualOnly || props.result.question.type === 'code' || !props.result.question.answer.trim())">自评</span>
       <span v-else>{{ Math.round(props.result.score * 100) }} 分</span>
     </header>
 
@@ -75,8 +90,8 @@ function isExpectedOption(label: string): boolean {
       :asset-url="props.assetUrl"
     />
 
-    <div v-if="visualOnly" class="self-assess-panel">
-      <p>图片题暂不自动评分，请按实际掌握情况标记。</p>
+    <div v-if="canSelfAssess" class="self-assess-panel">
+      <p>{{ visualOnly ? '图片题暂不自动评分，请按实际掌握情况标记。' : '请对照参考答案标记掌握情况。简答题的文本估分可在此修正。' }}</p>
       <div class="self-assess-actions">
         <button type="button" :class="{ active: props.result.status === 'correct' }" @click="emit('selfAssess', props.result.question.id, 'correct')">
           <CheckCircle2 :size="15" /> 掌握
@@ -90,7 +105,10 @@ function isExpectedOption(label: string): boolean {
       </div>
     </div>
 
-    <template v-else>
+    <CodeRunPanel v-if="result.codeResult" :result="result.codeResult" />
+    <CodeReviewPanel v-if="result.codeReview" :review="result.codeReview" compact />
+
+    <template v-if="!visualOnly">
       <div v-if="props.showAnswer && props.result.question.options.length" class="result-options">
         <span class="result-options__label">选项</span>
         <div class="result-options__grid">
@@ -111,14 +129,20 @@ function isExpectedOption(label: string): boolean {
       <div class="compare-grid">
         <section>
           <span><XCircle :size="14" /> 你的答案</span>
-          <p>{{ answerText(props.result.userAnswer) || '未作答' }}</p>
+          <pre v-if="props.result.question.type === 'code'" class="code-answer">{{ answerText(props.result.userAnswer) || '未作答' }}</pre>
+          <p v-else>{{ answerText(props.result.userAnswer) || '未作答' }}</p>
         </section>
         <section>
           <span><Eye :size="14" /> 标准答案</span>
-          <p v-if="props.showAnswer">{{ props.result.expectedAnswer }}</p>
+          <template v-if="props.showAnswer && props.result.question.type === 'code'">
+            <template v-for="(part, partIndex) in codeParts" :key="partIndex"><pre v-if="part.code" class="code-answer">{{ part.text }}</pre><p v-else>{{ part.text }}</p></template>
+          </template>
+          <p v-else-if="props.showAnswer">{{ props.result.expectedAnswer || '未确定参考答案，请自行复核' }}</p>
           <p v-else class="answer-hidden">答案已隐藏，点击上方“查看答案”后显示。</p>
         </section>
       </div>
+      <section v-if="props.showAnswer && props.result.question.explanation" class="answer-explanation"><strong>解析</strong><p>{{ props.result.question.explanation }}</p></section>
+      <p v-if="props.showAnswer && props.result.question.answerSource === 'ai'" class="setup-hint">参考答案由 AI 生成</p>
     </template>
 
     <footer>{{ props.result.detail }}</footer>

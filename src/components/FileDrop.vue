@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { FileText, UploadCloud } from 'lucide-vue-next'
+import { FileUp } from 'lucide-vue-next'
 
-defineProps<{
+const props = defineProps<{
   busy: boolean
+  mode?: 'questions' | 'material' | 'knowledge'
 }>()
 
 const emit = defineEmits<{
@@ -21,6 +22,7 @@ function onInput(event: Event) {
 
 function onDrop(event: DragEvent) {
   dragging.value = false
+  if (props.busy) return
   const file = event.dataTransfer?.files?.[0]
   if (file) emit('file', file)
 }
@@ -29,7 +31,7 @@ function onDrop(event: DragEvent) {
 <template>
   <label
     class="file-drop"
-    :class="{ dragging }"
+    :class="{ dragging, busy }"
     @dragenter.prevent="dragging = true"
     @dragover.prevent
     @dragleave.prevent="dragging = false"
@@ -37,12 +39,13 @@ function onDrop(event: DragEvent) {
   >
     <input
       type="file"
-      accept=".docx,.md,.markdown,.txt,.pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.ppt,.pptx"
+      aria-label="选择题库文件"
+      accept=".docx,.doc,.pptx,.ppt,.md,.markdown,.txt,.pdf,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tif,.tiff"
       :disabled="busy"
       @change="onInput"
     />
-    <UploadCloud :size="30" aria-hidden="true" />
-    <strong>{{ busy ? '正在识别...' : '选择或拖入参考文件' }}</strong>
-    <span><FileText :size="14" /> 支持 docx / markdown / txt / pdf / 图片</span>
+    <span class="file-drop__icon"><FileUp :size="22" :stroke-width="1.6" aria-hidden="true" /></span>
+    <strong>{{ mode === 'material' ? '拖入讲义、笔记或教材章节' : '拖入题库文件' }}</strong>
+    <small>或 <u>点击选择文件</u> · Word、PPT、PDF、Markdown、TXT、图片，最大 25MB</small>
   </label>
 </template>

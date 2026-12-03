@@ -1,15 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ArrowRight, RotateCcw, Save, Settings2 } from 'lucide-vue-next'
+import { ArrowRight, Loader2, Network, Save, SlidersHorizontal } from 'lucide-vue-next'
 import OcrPageInspector from '../components/OcrPageInspector.vue'
 import QuestionEditor from '../components/QuestionEditor.vue'
-import TypewriterText from '../components/TypewriterText.vue'
 import { useReviewStore } from '../stores/review'
 import type { OcrBox, ParsedQuestion, QuestionType } from '../types'
-
-defineProps<{
-  active: boolean
-}>()
 
 type PreviewFilter = 'current' | 'all' | 'needs_review' | 'ignored'
 
@@ -22,16 +17,24 @@ const previewFilter = ref<PreviewFilter>('current')
 const missingOnly = ref(false)
 
 const questions = computed(() => store.currentSet?.questions ?? [])
+const pendingReview = computed(() => questions.value.filter((question) =>
+  !question.ignored && (question.suggestedType || question.ocrReviewState === 'needs_review'),
+))
+const typeReviewText = computed(() => {
+  const review = store.currentSet?.typeReview
+  if (!review) return ''
+  if (review.interrupted) return `本地题型复核中断（已检查 ${review.reviewed}/${review.total} 题）。可继续使用已整理的题库。`
+  return `本地题型复核已完成，${review.classified}/${review.total} 题给出明确分类。`
+})
 const ocrPages = computed(() => store.currentSet?.ocr?.pages ?? [])
-const activePage = computed(() => ocrPages.value.find((page) => page.pageNumber === selectedPageNumber.value) ?? ocrPages.value[0])
 const currentPageQuestions = computed(() => questions.value.filter((question) => question.visual?.pageNumber === selectedPageNumber.value))
 const visibleQuestions = computed(() => {
   let items = questions.value
 
-  if (previewFilter.value === 'current') {
+  if (previewFilter.value === 'current' && ocrPages.value.length) {
     items = currentPageQuestions.value.filter((question) => !question.ignored)
   } else if (previewFilter.value === 'needs_review') {
-    items = questions.value.filter((question) => question.ocrReviewState === 'needs_review' && !question.ignored)
+    items = pendingReview.value
   } else if (previewFilter.value === 'ignored') {
     items = questions.value.filter((question) => question.ignored || question.ocrReviewState === 'ignored')
   } else {
@@ -48,7 +51,7 @@ const visibleQuestions = computed(() => {
 const lowConfidenceCount = computed(() => questions.value.filter((question) => question.confidence < 0.65 && !question.ignored).length)
 const missingAnswerCount = computed(() => questions.value.filter((question) => !question.answer.trim() && !question.ignored).length)
 const ignoredCount = computed(() => questions.value.filter((question) => question.ignored).length)
-const needsReviewCount = computed(() => questions.value.filter((question) => question.ocrReviewState === 'needs_review' && !question.ignored).length)
+const needsReviewCount = computed(() => pendingReview.value.length)
 const hasOcrPreview = computed(() => Boolean(ocrPages.value.length))
 const ocrProgressText = computed(() => {
   const ocr = store.currentSet?.ocr
@@ -133,40 +136,68 @@ function updateMissingAnswerType(event: Event) {
 </script>
 
 <template>
-  <section class="slide surface-warm">
-    <div class="slide-inner split-layout preview-layout">
-      <aside class="side-copy preview-side">
-        <span class="section-label">Parse Preview</span>
-        <TypewriterText as="h2" text="检查题目和答案切分" :active="active" :duration="1.15" />
-        <TypewriterText
-          as="p"
-          text="OCR 文件按页确认题目。先处理当前页，忽略说明和封面，再进入抽题。"
-          :active="active"
-          :delay="0.42"
-          :duration="1.45"
-        />
-
-        <dl class="stats">
-          <div>
-            <dt>{{ questions.length }}</dt>
-            <dd>识别题目</dd>
+  <section class="bank-page" :class="{ 'bank-page--ocr': hasOcrPreview }">
+    <header class="page-head">
+      <div>
+        <h1>题库</h1>
+        <p class="muted">
+          {{ store.currentSet?.sourceFile }} · {{ questions.length }} 题 · 启用 {{ store.enabledQuestions.length }}
+          <template v-if="needsReviewCount"> · <span class="text-alert">{{ needsReviewCount }} 题待确认</span></template>
+          <template v-if="missingAnswerCount"> · {{ missingAnswerCount }} 题缺答案</template>
+        </p>
+      </div>
+      <div class="page-head__actions">
+        <button v-if="!store.hasKnowledge" type="button" class="btn-outline" :disabled="store.importing || !store.enabledQuestions.length" title="让 Agent 把这些题归入知识点，生成图谱和背诵卡" @click="store.deriveKnowledge()">
+          <Network :size="16" /> {{ store.importing ? '归纳中…' : '归纳知识点' }}
+        </button>
+        <div class="menu-wrap">
+          <button type="button" class="btn-outline" :aria-expanded="showSettings" @click="showSettings = !showSettings"><SlidersHorizontal :size="16" /> 批量</button>
+          <div v-if="showSettings" class="menu card">
+            <button type="button" @click="store.setAllQuestionsEnabled(true); showSettings = false">全部启用</button>
+            <button type="button" @click="store.disableLowConfidence(); showSettings = false">忽略低置信度的 {{ lowConfidenceCount }} 题</button>
+            <template v-if="hasOcrPreview">
+              <button type="button" @click="store.setPageIgnored(selectedPageNumber, true); showSettings = false">忽略第 {{ selectedPageNumber }} 页</button>
+              <button type="button" @click="store.setPageIgnored(selectedPageNumber, false); showSettings = false">恢复第 {{ selectedPageNumber }} 页</button>
+            </template>
+            <label class="menu-field">
+              <span>缺答案的题改成</span>
+              <select value="short" @change="updateMissingAnswerType">
+                <option value="short">简答题</option>
+                <option value="blank">填空题</option>
+                <option value="choice">选择题</option>
+              </select>
+            </label>
           </div>
-          <div>
-            <dt>{{ store.enabledQuestions.length }}</dt>
-            <dd>启用题目</dd>
-          </div>
-        </dl>
-
-        <div
-          v-if="ocrProgressText"
-          class="ocr-progress"
-          :class="{ failed: store.currentSet?.ocr?.status === 'failed' }"
-        >
-          {{ ocrProgressText }}
         </div>
+        <button type="button" class="btn-outline" @click="store.saveCurrentSet()"><Save :size="16" /> 保存</button>
+        <button type="button" class="btn-dark" :disabled="!store.enabledQuestions.length" @click="store.finishPreview">保存并练习 <ArrowRight :size="16" /></button>
+      </div>
+    </header>
 
+    <div v-if="ocrProgressText || typeReviewText || (store.importing && store.aiJob) || store.error || store.browserOcrMessage" class="banners">
+      <p v-if="store.importing && store.aiJob" class="banner" role="status"><Loader2 :size="15" class="spin" /> {{ store.aiJob.stage }}</p>
+      <p v-if="ocrProgressText" class="banner" :class="{ 'banner--error': store.currentSet?.ocr?.status === 'failed' }">{{ ocrProgressText }}</p>
+      <p v-if="typeReviewText" class="banner" role="status">{{ typeReviewText }}</p>
+      <p v-if="store.browserOcrMessage" class="banner">
+        {{ store.browserOcrMessage }}
+        <button v-if="store.browserOcrDraft" type="button" class="btn-ghost" @click="store.adoptBrowserOcrDraft">采用浏览器结果</button>
+      </p>
+      <p v-if="store.error" class="banner banner--error" role="alert">{{ store.error }}</p>
+    </div>
+
+    <div class="bank-toolbar">
+      <div class="segmented">
+        <button v-if="hasOcrPreview" type="button" :class="{ active: previewFilter === 'current' }" :aria-pressed="previewFilter === 'current'" @click="previewFilter = 'current'">本页 {{ currentPageQuestions.filter((item) => !item.ignored).length }}</button>
+        <button type="button" :class="{ active: previewFilter === 'all' || (previewFilter === 'current' && !hasOcrPreview) }" :aria-pressed="previewFilter === 'all' || (previewFilter === 'current' && !hasOcrPreview)" @click="previewFilter = 'all'">全部 {{ questions.filter((item) => !item.ignored).length }}</button>
+        <button type="button" :class="{ active: previewFilter === 'needs_review' }" :aria-pressed="previewFilter === 'needs_review'" @click="previewFilter = 'needs_review'">待确认 {{ needsReviewCount }}</button>
+        <button type="button" :class="{ active: previewFilter === 'ignored' }" :aria-pressed="previewFilter === 'ignored'" @click="previewFilter = 'ignored'">已忽略 {{ ignoredCount }}</button>
+      </div>
+      <button type="button" class="chip" :aria-pressed="missingOnly" :disabled="!missingAnswerCount" @click="missingOnly = !missingOnly">只看缺答案 {{ missingAnswerCount }}</button>
+    </div>
+
+    <div class="bank-body">
+      <aside v-if="store.currentSet?.ocr && hasOcrPreview" class="bank-inspector">
         <OcrPageInspector
-          v-if="store.currentSet?.ocr && hasOcrPreview"
           :pages="ocrPages"
           :questions="questions"
           :asset-urls="store.assetUrls"
@@ -181,73 +212,9 @@ function updateMissingAnswerType(event: Event) {
           @rescan-page="store.requestBrowserRescan"
           @add-box="addManualBox"
         />
-
-        <div v-if="store.browserOcrMessage" class="ocr-fallback-panel">
-          <p>{{ store.browserOcrMessage }}</p>
-          <button
-            v-if="store.browserOcrDraft"
-            type="button"
-            class="mini-command"
-            @click="store.adoptBrowserOcrDraft"
-          >
-            采用浏览器结果
-          </button>
-        </div>
-
-        <button class="btn-dark" type="button" :disabled="!store.enabledQuestions.length" @click="store.finishPreview">
-          <Save :size="17" /> 保存并进入抽题
-        </button>
-        <button class="btn-outline" type="button" @click="showSettings = !showSettings">
-          <Settings2 :size="16" /> 识别设置
-        </button>
-        <button class="btn-outline" type="button" @click="store.goTo(0)">
-          <RotateCcw :size="16" /> 重新导入
-        </button>
-
-        <section v-if="showSettings" class="recognition-settings">
-          <header>
-            <strong>批量调整</strong>
-            <span>{{ needsReviewCount }} 个需确认，{{ lowConfidenceCount }} 个低置信，{{ ignoredCount }} 个已忽略</span>
-          </header>
-          <div class="settings-actions">
-            <button type="button" class="mini-command" @click="store.setPageIgnored(selectedPageNumber, true)">忽略当前页</button>
-            <button type="button" class="mini-command" @click="store.setPageIgnored(selectedPageNumber, false)">恢复当前页</button>
-            <button type="button" class="mini-command" @click="store.disableLowConfidence()">忽略低置信</button>
-          </div>
-          <label class="field compact-field">
-            <span>缺答案题目改为</span>
-            <select value="short" @change="updateMissingAnswerType">
-              <option value="short">简答题</option>
-              <option value="blank">填空题</option>
-              <option value="choice">选择题</option>
-            </select>
-          </label>
-          <label class="check-row">
-            <input v-model="missingOnly" type="checkbox" />
-            只显示缺答案题（{{ missingAnswerCount }}）
-          </label>
-        </section>
       </aside>
 
-      <div class="editor-list" data-allow-scroll="true">
-        <div class="preview-list-toolbar">
-          <div class="segmented-controls">
-            <button type="button" :class="{ active: previewFilter === 'current' }" @click="previewFilter = 'current'">
-              当前页 {{ currentPageQuestions.filter((item) => !item.ignored).length }}
-            </button>
-            <button type="button" :class="{ active: previewFilter === 'all' }" @click="previewFilter = 'all'">
-              全部 {{ questions.filter((item) => !item.ignored).length }}
-            </button>
-            <button type="button" :class="{ active: previewFilter === 'needs_review' }" @click="previewFilter = 'needs_review'">
-              未确认 {{ needsReviewCount }}
-            </button>
-            <button type="button" :class="{ active: previewFilter === 'ignored' }" @click="previewFilter = 'ignored'">
-              已忽略 {{ ignoredCount }}
-            </button>
-          </div>
-          <span v-if="activePage" class="page-chip">第 {{ activePage.pageNumber }} 页 · {{ activePage.engine || 'pending' }}</span>
-        </div>
-
+      <div class="bank-list">
         <div
           v-for="question in visibleQuestions"
           :key="question.id"
@@ -276,20 +243,13 @@ function updateMissingAnswerType(event: Event) {
           />
         </div>
 
-        <div v-if="store.currentSet && !visibleQuestions.length && store.currentSet.ocr?.status === 'processing'" class="empty-state">
-          <p>当前筛选下还没有题目。OCR 正在后台逐页识别。</p>
+        <div v-if="!store.currentSet" class="empty-panel card">
+          <p>还没有打开任何资料。</p>
+          <button class="btn-dark" type="button" @click="store.goTo(0)">去上传</button>
         </div>
-
-        <div v-else-if="store.currentSet && !visibleQuestions.length" class="empty-state">
-          <p>当前筛选下没有题目。</p>
-        </div>
-
-        <div v-else-if="!store.currentSet" class="empty-state">
-          <p>先导入一个题库文件。</p>
-          <button class="btn-dark" type="button" @click="store.goTo(0)">
-            <ArrowRight :size="16" /> 返回导入
-          </button>
-        </div>
+        <p v-else-if="!visibleQuestions.length" class="empty-panel muted">
+          {{ store.currentSet.ocr?.status === 'processing' ? 'OCR 还在逐页识别，识别出的题会出现在这里。' : '这个筛选下没有题目。' }}
+        </p>
       </div>
     </div>
   </section>

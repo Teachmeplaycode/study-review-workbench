@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { Check, Circle, PenLine } from 'lucide-vue-next'
 import type { QuizQuestion } from '../types'
 import { splitExpectedAnswer } from '../services/grading/normalize'
 import { isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import AnswerAssist from './AnswerAssist.vue'
+import { useReviewStore } from '../stores/review'
 
 const props = defineProps<{
   question: QuizQuestion
@@ -18,16 +20,45 @@ const emit = defineEmits<{
   answer: [questionId: string, value: string | string[]]
 }>()
 
+const store = useReviewStore()
+const assist = ref<InstanceType<typeof AnswerAssist> | null>(null)
+const assistEligible = computed(() => store.assist.enabled && !isVisualOnlyQuestion(props.question) && ['blank', 'short', 'cloze'].includes(props.question.type))
+const knowledgeTitles = computed(() => store.knowledgePoints.filter((point) => props.question.knowledgeIds?.includes(point.id)).map((point) => point.title))
+
+function insertSuggestion(text: string) {
+  emit('answer', props.question.id, `${selectedText.value}${text}`)
+}
+
+function onEssayKey(event: KeyboardEvent) {
+  if (event.key === 'Tab' && assist.value?.hasSuggestion()) {
+    event.preventDefault()
+    assist.value.accept()
+  } else if (event.key === 'Escape') {
+    assist.value?.dismiss()
+  }
+}
+
 const selectedText = computed(() => (Array.isArray(props.value) ? props.value.join(' ') : props.value ?? ''))
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const typeLabel = computed(() => visualQuestionTypeLabel(props.question))
 const blankCount = computed(() => {
   if (props.question.type === 'cloze') return props.question.cloze?.blanks.length ?? 0
+  if (props.question.blankAnswers?.length) return props.question.blankAnswers.length
   return Math.max(1, splitExpectedAnswer(props.question.answer).length)
 })
+const multiple = computed(() => props.question.type === 'choice' && /^[A-H]{2,}$/.test(props.question.answer))
 
 function select(value: string) {
+  if (multiple.value) {
+    const selected = Array.isArray(props.value) ? [...props.value] : []
+    emit('answer', props.question.id, selected.includes(value) ? selected.filter((item) => item !== value) : [...selected, value])
+    return
+  }
   emit('answer', props.question.id, value)
+}
+
+function isSelected(value: string) {
+  return multiple.value && Array.isArray(props.value) ? props.value.includes(value) : selectedText.value === value
 }
 
 function setText(event: Event) {
@@ -55,10 +86,12 @@ function blankIndex(part: string): number {
 </script>
 
 <template>
-  <article class="quiz-card" :class="{ 'visual-only': visualOnly }">
+  <article class="quiz-card" :class="{ 'visual-only': visualOnly }" data-allow-scroll="true">
     <header>
-      <span class="mono">{{ String(index + 1).padStart(2, '0') }} / {{ total }}</span>
       <span class="type-pill">{{ typeLabel }}</span>
+      <span v-if="knowledgeTitles.length" class="quiz-card__tags">
+        <span v-for="title in knowledgeTitles" :key="title" class="chip chip--static">{{ title }}</span>
+      </span>
     </header>
 
     <h2>{{ question.stem }}</h2>
@@ -74,12 +107,14 @@ function blankIndex(part: string): number {
     </p>
 
     <template v-else>
+      <p v-if="multiple" class="setup-hint">本题为多选题，请选择所有符合的选项。</p>
       <div v-if="question.type === 'choice'" class="choice-grid">
         <button
           v-for="option in question.options"
           :key="option.label"
           type="button"
-          :class="{ selected: selectedText === option.label }"
+          :class="{ selected: isSelected(option.label) }"
+          :aria-pressed="isSelected(option.label)"
           @click="select(option.label)"
         >
           <span>{{ option.label }}</span>
@@ -122,8 +157,10 @@ function blankIndex(part: string): number {
 
       <label v-else class="essay-box">
         <span><PenLine :size="16" /> 输入你的答案</span>
-        <textarea :value="selectedText" rows="8" @input="setText" />
+        <textarea :value="selectedText" rows="8" @input="setText" @keydown="onEssayKey" />
       </label>
+
+      <AnswerAssist v-if="assistEligible" ref="assist" :question="question" :value="value" @insert="insertSuggestion" />
     </template>
   </article>
 </template>

@@ -1,5 +1,16 @@
 import type {
   GradedQuestion,
+  AiImportJob,
+  AiSettings,
+  ImportMode,
+  KnowledgeStat,
+  MasterySnapshot,
+  MistakeEntry,
+  RoundSummary,
+  QuestionType,
+  CodeLanguage,
+  CodeReview,
+  CodeSubmission,
   OcrPage,
   QuestionReviewStat,
   QuizConfig,
@@ -7,6 +18,11 @@ import type {
   ResultFilter,
   StudySet,
 } from '../types'
+import { readAssistSettings, type AssistSettings, type AssistStatus } from '../services/assist/answerAssist'
+import { readUiPrefs, type UiPrefs } from '../services/db/uiPrefs'
+
+export type Station = 'graph' | 'recite' | 'mistakes'
+export type SettingsTab = 'api' | 'ollama' | 'usage' | 'judge' | 'interface'
 
 export type ReviewState = {
   slideIndex: number
@@ -19,6 +35,11 @@ export type ReviewState = {
   quizQuestions: QuizQuestion[]
   activeQuestionIndex: number
   answers: Record<string, string | string[]>
+  codeSubmissions: Record<string, CodeSubmission>
+  codeReviews: Record<string, CodeReview>
+  reviewingCode: string | null
+  uiPrefs: UiPrefs
+  codeLanguages: Record<string, CodeLanguage>
   results: GradedQuestion[]
   resultFilter: ResultFilter
   showStandardAnswers: boolean
@@ -28,8 +49,30 @@ export type ReviewState = {
   browserOcrMessage: string
   browserOcrDraft: OcrPage | null
   importing: boolean
+  aiImportEnabled: boolean
+  aiJob: AiImportJob | null
+  submitting: boolean
+  draftSaveError: string
+  attemptId: string
   error: string
+  station: Station | null
+  importMode: ImportMode
+  materialOptions: { perPoint: number; types: QuestionType[] }
+  knowledgeStats: KnowledgeStat[]
+  focusKnowledgeId: string | null
+  hintUsage: Record<string, number>
+  assist: AssistSettings
+  assistStatus: AssistStatus | null
+  settingsOpen: boolean
+  aiSettings: AiSettings | null
+  settingsTab: SettingsTab
+  setSummaries: Record<string, SetSummary>
+  mistakes: MistakeEntry[]
+  snapshots: MasterySnapshot[]
+  roundSummary: RoundSummary | null
 }
+
+export type SetSummary = { sync: number; due: number; explored: number; total: number; attempted: number; mistakes: number }
 
 export function createReviewState(): ReviewState {
   return {
@@ -41,14 +84,19 @@ export function createReviewState(): ReviewState {
     reviewStats: [],
     quizConfig: {
       count: 20,
-      types: ['choice', 'true_false', 'blank', 'short'],
-      enableCloze: true,
+      types: ['choice', 'true_false', 'blank', 'short', 'code'],
+      enableCloze: false,
       clozeRatio: 0.3,
       reviewMode: 'random',
     },
     quizQuestions: [],
     activeQuestionIndex: 0,
     answers: {},
+    codeSubmissions: {},
+    codeReviews: {},
+    reviewingCode: null,
+    uiPrefs: readUiPrefs(),
+    codeLanguages: {},
     results: [],
     resultFilter: 'all',
     showStandardAnswers: false,
@@ -58,6 +106,26 @@ export function createReviewState(): ReviewState {
     browserOcrMessage: '',
     browserOcrDraft: null,
     importing: false,
+    aiImportEnabled: true,
+    aiJob: null,
+    submitting: false,
+    draftSaveError: '',
+    attemptId: '',
     error: '',
+    station: null,
+    importMode: 'material',
+    materialOptions: { perPoint: 2, types: ['choice', 'true_false', 'blank', 'short'] },
+    knowledgeStats: [],
+    focusKnowledgeId: null,
+    hintUsage: {},
+    assist: readAssistSettings(),
+    assistStatus: null,
+    settingsOpen: false,
+    aiSettings: null,
+    settingsTab: 'api',
+    setSummaries: {},
+    mistakes: [],
+    snapshots: [],
+    roundSummary: null,
   }
 }

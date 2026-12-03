@@ -1,81 +1,141 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowRight, Send } from 'lucide-vue-next'
-import { computed } from 'vue'
+import { ArrowLeft, ArrowRight } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import QuizCard from '../components/QuizCard.vue'
-import TypewriterText from '../components/TypewriterText.vue'
+import ProgrammingWorkbench from '../components/ProgrammingWorkbench.vue'
+import QuestionStrip from '../components/QuestionStrip.vue'
+import QuestionNumbers from '../components/QuestionNumbers.vue'
 import { useReviewStore } from '../stores/review'
 import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
-
-defineProps<{
-  active: boolean
-}>()
+import { hasAnswer } from '../stores/reviewHelpers'
 
 const store = useReviewStore()
 const currentQuestion = computed(() => store.quizQuestions[store.activeQuestionIndex])
+const showWorkbench = computed(() => currentQuestion.value?.type === 'code' && !isVisualOnlyQuestion(currentQuestion.value))
+const currentSource = computed(() => {
+  const value = currentQuestion.value ? store.answers[currentQuestion.value.id] : ''
+  return typeof value === 'string' ? value : ''
+})
+const confirmSubmit = ref(false)
+const runningCode = ref(false)
+const total = computed(() => store.quizQuestions.length)
+const unanswered = computed(() => total.value - store.answeredCount)
+const locked = computed(() => runningCode.value || store.submitting)
+// "auto" keeps numbers while they still fit comfortably, and switches to the strip for long rounds.
+const numberNav = computed(() => store.uiPrefs.quizNav === 'numbers' || (store.uiPrefs.quizNav === 'auto' && total.value <= 40))
 
-function isQuestionDone(question: typeof store.quizQuestions[number]): boolean {
-  return isVisualOnlyQuestion(question) || Boolean(store.answers[question.id])
+function submit() {
+  if (unanswered.value > 0 && !confirmSubmit.value) {
+    confirmSubmit.value = true
+    return
+  }
+  confirmSubmit.value = false
+  void store.submitQuiz()
 }
+
+function jump(index: number) {
+  store.activeQuestionIndex = index
+  store.persistQuizDraft()
+}
+
+function isDone(index: number): boolean {
+  const question = store.quizQuestions[index]
+  return Boolean(question) && (isVisualOnlyQuestion(question) || hasAnswer(store.answers[question.id]))
+}
+
+let advanceTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Single-answer questions move on by themselves after a short beat, so the choice is still visible. */
+function onAnswer(questionId: string, value: string | string[]) {
+  store.setAnswer(questionId, value)
+  clearTimeout(advanceTimer)
+  const question = currentQuestion.value
+  if (!store.uiPrefs.autoAdvance || !question || question.id !== questionId) return
+  const single = question.type === 'true_false' || (question.type === 'choice' && !/^[A-H]{2,}$/.test(question.answer))
+  if (!single || store.activeQuestionIndex >= total.value - 1) return
+  const index = store.activeQuestionIndex
+  advanceTimer = setTimeout(() => {
+    if (store.activeQuestionIndex === index && !locked.value) store.nextQuestion()
+  }, 320)
+}
+
+function onKey(event: KeyboardEvent) {
+  const target = event.target as HTMLElement
+  if (locked.value || event.metaKey || event.ctrlKey || event.altKey) return
+  if (target.closest('input, textarea, select, [contenteditable="true"], .cm-editor')) return
+  if (event.key === 'ArrowRight') store.nextQuestion()
+  if (event.key === 'ArrowLeft') store.previousQuestion()
+}
+
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  clearTimeout(advanceTimer)
+})
 </script>
 
 <template>
-  <section class="slide surface-warm">
-    <div class="slide-inner quiz-layout">
-      <aside class="quiz-rail">
-        <span class="section-label">Answer</span>
-        <TypewriterText as="h2" text="逐题完成" :active="active" :duration="0.9" />
-        <TypewriterText
-          as="p"
-          text="文本题完成后自动核对；图片题直接按截图作答，提交后自评。"
-          :active="active"
-          :delay="0.36"
-          :duration="1.28"
-        />
-        <div class="answer-map" data-allow-scroll="true">
-          <button
-            v-for="(question, index) in store.quizQuestions"
-            :key="question.id"
-            type="button"
-            :class="{ active: index === store.activeQuestionIndex, done: isQuestionDone(question) }"
-            @click="store.activeQuestionIndex = index"
-          >
-            {{ index + 1 }}
-          </button>
-        </div>
-      </aside>
+  <section class="quiz-page" :class="{ 'quiz-page--code': showWorkbench }">
+    <header class="quiz-bar">
+      <div class="quiz-bar__status">
+        <strong class="num">{{ store.activeQuestionIndex + 1 }}<span> / {{ total }}</span></strong>
+        <span class="muted small">已答 {{ store.answeredCount }}</span>
+      </div>
+      <QuestionNumbers v-if="numberNav" :count="total" :active="store.activeQuestionIndex" :done="isDone" :disabled="locked" @jump="jump" />
+      <QuestionStrip v-else :count="total" :active="store.activeQuestionIndex" :done="isDone" :disabled="locked" @jump="jump" />
+      <button class="btn-dark" type="button" :disabled="!total || locked" @click="submit">
+        {{ store.submitting ? '判分中…' : confirmSubmit ? '确认交卷' : '交卷' }}
+      </button>
+    </header>
 
-      <div class="quiz-main">
-        <QuizCard
-          v-if="currentQuestion"
-          :question="currentQuestion"
-          :index="store.activeQuestionIndex"
-          :total="store.quizQuestions.length"
-          :value="store.answers[currentQuestion.id]"
-          :asset-url="currentQuestion.visual ? store.assetUrls[currentQuestion.visual.assetId] : undefined"
-          @answer="store.setAnswer"
-        />
-        <div v-else class="empty-state">
-          <p>当前没有可作答题目，请返回抽题设置。</p>
-          <button class="btn-dark" type="button" @click="store.goTo(2)">返回设置</button>
-        </div>
+    <div v-if="confirmSubmit" class="banner" role="alert">
+      还有 {{ unanswered }} 题没答，交卷后这些题按未作答计分。
+      <button type="button" class="btn-ghost" @click="confirmSubmit = false">继续作答</button>
+      <button type="button" class="btn-dark btn-sm" @click="submit">仍然交卷</button>
+    </div>
+    <p v-if="store.error" class="banner banner--error" role="alert">{{ store.error }}</p>
+    <p v-if="store.draftSaveError" class="banner banner--error">{{ store.draftSaveError }}</p>
 
-        <footer class="quiz-actions">
-          <button class="btn-outline" type="button" :disabled="store.activeQuestionIndex === 0" @click="store.previousQuestion">
-            <ArrowLeft :size="16" /> 上一题
-          </button>
-          <button
-            class="btn-outline"
-            type="button"
-            :disabled="store.activeQuestionIndex >= store.quizQuestions.length - 1"
-            @click="store.nextQuestion"
-          >
-            下一题 <ArrowRight :size="16" />
-          </button>
-          <button class="btn-dark" type="button" :disabled="!store.quizQuestions.length" @click="store.submitQuiz">
-            <Send :size="16" /> 提交
-          </button>
-        </footer>
+    <div class="quiz-stage">
+      <ProgrammingWorkbench
+        v-if="currentQuestion && showWorkbench"
+        :key="currentQuestion.id"
+        :question="currentQuestion"
+        :index="store.activeQuestionIndex"
+        :total="total"
+        :model-value="currentSource"
+        :language="store.codeLanguageFor(currentQuestion)"
+        :submission="store.codeSubmissions[currentQuestion.id]"
+        :locked="store.submitting"
+        @update:model-value="store.setAnswer(currentQuestion.id, $event)"
+        @language="store.setCodeLanguage(currentQuestion.id, $event)"
+        @submit="store.recordCodeSubmission"
+        @busy="runningCode = $event"
+      />
+      <QuizCard
+        v-else-if="currentQuestion"
+        :key="currentQuestion.id"
+        :question="currentQuestion"
+        :index="store.activeQuestionIndex"
+        :total="total"
+        :value="store.answers[currentQuestion.id]"
+        :asset-url="currentQuestion.visual ? store.assetUrls[currentQuestion.visual.assetId] : undefined"
+        @answer="onAnswer"
+      />
+      <div v-else class="empty-panel card">
+        <p>这一轮没有可作答的题目。</p>
+        <button class="btn-dark" type="button" @click="store.goTo(2)">调整练习设置</button>
       </div>
     </div>
+
+    <footer class="quiz-nav">
+      <button class="btn-outline" type="button" :disabled="locked || store.activeQuestionIndex === 0" @click="store.previousQuestion">
+        <ArrowLeft :size="16" /> 上一题
+      </button>
+      <span class="shortcut-hint"><kbd>←</kbd><kbd>→</kbd> 切换题目</span>
+      <button class="btn-outline" type="button" :disabled="locked || store.activeQuestionIndex >= total - 1" @click="store.nextQuestion">
+        下一题 <ArrowRight :size="16" />
+      </button>
+    </footer>
   </section>
 </template>

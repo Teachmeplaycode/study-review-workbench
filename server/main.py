@@ -9,6 +9,11 @@ from .config import CORS_ORIGINS
 from .jobs import OcrJobService
 from .ocr_core import TEMP_ROOT, configure_d_drive_runtime, ensure_not_c_drive
 from .ocr_engine import OcrEngineManager
+from .ai_import import AiImportService, create_ai_router
+from .code_judge import router as code_judge_router
+from .code_completion import router as code_completion_router
+from .answer_assist import router as answer_assist_router
+from .code_review import router as code_review_router
 
 
 configure_d_drive_runtime()
@@ -16,7 +21,12 @@ configure_d_drive_runtime()
 engine_manager = OcrEngineManager()
 ocr_jobs = OcrJobService(engine_manager)
 
-app = FastAPI(title="Review Slide Tool OCR", version="0.2.0")
+app = FastAPI(title="Review Slide Tool OCR", version="0.3.0")
+app.include_router(create_ai_router(AiImportService()))
+app.include_router(code_judge_router)
+app.include_router(code_completion_router)
+app.include_router(answer_assist_router)
+app.include_router(code_review_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,

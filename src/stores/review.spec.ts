@@ -4,6 +4,13 @@ import type { OcrPage, StudySet } from '../types'
 import { recordReviewStats } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
+import { requestCodeReview } from '../services/judge/codeReview'
+
+vi.mock('../services/judge/codeReview', () => ({
+  requestCodeReview: vi.fn((input: { source: string; language: string }) => Promise.resolve({
+    verdict: 'partial', score: 60, summary: '缺少标准化', requirements: [], issues: [], suggestion: '', run: null, model: 'm', reviewedAt: 1, source: input.source, language: input.language,
+  })),
+}))
 
 vi.mock('../services/db/indexedDb', () => ({
   clearStudySets: vi.fn(() => Promise.resolve()),
@@ -15,6 +22,14 @@ vi.mock('../services/db/indexedDb', () => ({
   saveAttempt: vi.fn(() => Promise.resolve()),
   saveStudyAssets: vi.fn(() => Promise.resolve()),
   saveStudySet: vi.fn(() => Promise.resolve()),
+  listKnowledgeStats: vi.fn(() => Promise.resolve([])),
+  saveKnowledgeStat: vi.fn(() => Promise.resolve()),
+  createKnowledgeStatId: (setId: string, knowledgeId: string) => `${setId}::${knowledgeId}`,
+  listMistakes: vi.fn(() => Promise.resolve([])),
+  saveMistakes: vi.fn(() => Promise.resolve()),
+  deleteMistake: vi.fn(() => Promise.resolve()),
+  listSnapshots: vi.fn(() => Promise.resolve([])),
+  saveSnapshot: vi.fn(() => Promise.resolve()),
 }))
 
 describe('review store recent study sets', () => {
@@ -169,6 +184,113 @@ describe('review store recent study sets', () => {
     expect(store.currentSet.questions[0].stem).toBe('第 1 页框选题 1')
     expect(store.currentSet.questions[0].raw).toBe('浏览器重扫题')
     expect(store.currentSet.ocr?.pages[0].engine).toBe('browser_onnx')
+  })
+})
+
+describe('review store knowledge workflow', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+  })
+
+  it('discounts the score of answers that needed hints', async () => {
+    const store = useReviewStore()
+    store.currentSet = makeStudySet()
+    store.quizConfig.count = 1
+    store.startQuiz()
+    store.setAnswer('q_1', 'A')
+    store.recordHint('q_1')
+    store.recordHint('q_1')
+    await store.submitQuiz()
+    expect(store.results[0].hintsUsed).toBe(2)
+    expect(store.results[0].score).toBeCloseTo(0.7)
+    expect(store.results[0].status).toBe('correct')
+  })
+
+  it('practices only questions linked to the chosen knowledge point', () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions.push({ ...studySet.questions[0], id: 'q_2', knowledgeIds: ['k_target'] })
+    studySet.knowledge = [{ id: 'k_target', title: '目标', chapter: '', summary: 's', keyPoints: [], terms: [], importance: 2, prerequisites: [], related: [] }]
+    store.currentSet = studySet
+    store.practiceKnowledge(['k_target'])
+    expect(store.quizQuestions.map((question) => question.id)).toEqual(['q_2'])
+    expect(store.slideIndex).toBe(3)
+    store.practiceKnowledge(['k_none'])
+    expect(store.error).toContain('还没有关联题目')
+  })
+
+  it('stores recitation ratings and lights the knowledge point', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.knowledge = [{ id: 'k_1', title: '点', chapter: '', summary: 's', keyPoints: [], terms: [], importance: 2, prerequisites: [], related: [] }]
+    store.currentSet = studySet
+    expect(store.knowledgeMastery.get('k_1')?.level).toBe('unseen')
+    await store.rateRecall('k_1', 'good')
+    expect(store.knowledgeStats).toHaveLength(1)
+    expect(store.knowledgeMastery.get('k_1')?.level).toBe('learning')
+    expect(store.graphMetrics.explored).toBe(1)
+  })
+})
+
+describe('review store code review', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+  })
+
+  it('reuses a review of unchanged code at submit and re-reviews changed code', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.questions = [{ ...studySet.questions[0], id: 'q_code', type: 'code', answer: '', options: [], programming: { language: 'python', tests: [] } }]
+    store.currentSet = studySet
+    store.quizConfig.types = ['code']
+    store.startQuiz()
+    store.setAnswer('q_code', 'print(1)')
+    await store.reviewCode(store.quizQuestions[0])
+    await store.submitQuiz()
+    expect(requestCodeReview).toHaveBeenCalledTimes(1)
+    expect(store.results[0].status).toBe('partial')
+    expect(store.results[0].score).toBeCloseTo(0.6)
+
+    store.startQuiz()
+    store.setAnswer('q_code', 'print(2)')
+    await store.submitQuiz()
+    expect(requestCodeReview).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('review store learning loop', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+  })
+
+  it('updates memory, the mistake book, the trend and the round summary after a round', async () => {
+    const store = useReviewStore()
+    const studySet = makeStudySet()
+    studySet.knowledge = [{ id: 'k1', title: '点', chapter: '', summary: 's', keyPoints: [], terms: [], importance: 2, prerequisites: [], related: [] }]
+    studySet.questions = [
+      { ...studySet.questions[0], id: 'q_right', knowledgeIds: ['k1'] },
+      { ...studySet.questions[0], id: 'q_wrong', knowledgeIds: ['k1'] },
+    ]
+    store.currentSet = studySet
+    store.quizConfig.count = 2
+    store.startQuiz()
+    store.setAnswer('q_right', 'A')
+    store.setAnswer('q_wrong', 'B')
+    await store.submitQuiz()
+
+    expect(store.knowledgeStats.map((stat) => stat.lastRating)).toEqual(['again'])
+    expect(store.mistakes.map((entry) => entry.questionId)).toEqual(['q_wrong'])
+    expect(store.snapshots).toHaveLength(1)
+    expect(store.roundSummary).toMatchObject({ knowledgeIds: ['k1'], before: { k1: null }, ratings: { k1: 'again' }, mistakesAdded: 1 })
+    expect(store.roundSummary?.after.k1).toBeGreaterThan(0)
+
+    await store.updateMistake('q_wrong', { reason: 'concept', note: '概念混了' })
+    expect(store.mistakes[0]).toMatchObject({ reason: 'concept', note: '概念混了' })
+    store.practiceMistakes(['q_wrong'])
+    expect(store.quizQuestions.map((question) => question.id)).toEqual(['q_wrong'])
   })
 })
 

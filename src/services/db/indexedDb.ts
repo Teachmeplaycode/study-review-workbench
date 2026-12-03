@@ -1,5 +1,32 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import type { Attempt, GradedQuestion, QuestionReviewStat, StudyAsset, StudySet } from '../../types'
+import type { Attempt, GradedQuestion, KnowledgeStat, MasterySnapshot, MistakeEntry, QuestionReviewStat, StudyAsset, StudySet } from '../../types'
+import { summarizeScore } from '../grading/grader'
+
+export async function reviseAttemptAssessment(attemptId: string, questionId: string, status: 'correct' | 'review' | 'wrong'): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction(['attempts', 'reviewStats'], 'readwrite')
+  const attempt = await tx.objectStore('attempts').get(attemptId)
+  const result = attempt?.results.find((item) => item.question.id === questionId)
+  if (!attempt || !result) return
+  const previousStatus = result.status
+  result.status = status
+  result.score = status === 'correct' ? 1 : 0
+  result.detail = status === 'correct' ? '已自评为掌握' : status === 'wrong' ? '已自评为未掌握' : '保留为待复习'
+  attempt.score = summarizeScore(attempt.results)
+  await tx.objectStore('attempts').put(cloneForDb(attempt))
+  const stat = await tx.objectStore('reviewStats').get(createReviewStatId(attempt.studySetId, questionId))
+  if (stat?.lastAttemptAt === attempt.createdAt) {
+    stat.correctCount += Number(status === 'correct') - Number(previousStatus === 'correct')
+    stat.wrongCount += Number(status === 'wrong') - Number(previousStatus === 'wrong')
+    stat.reviewCount += Number(status === 'review') - Number(previousStatus === 'review' || previousStatus === 'partial')
+    stat.correctStreak = status === 'correct' ? Math.max(1, stat.correctStreak) : 0
+    stat.lastStatus = status
+    stat.lastScore = result.score
+    stat.updatedAt = Date.now()
+    await tx.objectStore('reviewStats').put(stat)
+  }
+  await tx.done
+}
 
 type ReviewDb = DBSchema & {
   studySets: {
@@ -28,6 +55,27 @@ type ReviewDb = DBSchema & {
   assets: {
     key: string
     value: StudyAsset
+    indexes: {
+      studySetId: string
+    }
+  }
+  knowledgeStats: {
+    key: string
+    value: KnowledgeStat
+    indexes: {
+      studySetId: string
+    }
+  }
+  mistakes: {
+    key: string
+    value: MistakeEntry
+    indexes: {
+      studySetId: string
+    }
+  }
+  snapshots: {
+    key: string
+    value: MasterySnapshot
     indexes: {
       studySetId: string
     }
@@ -128,20 +176,66 @@ export async function deleteStudyAssets(studySetId: string): Promise<void> {
   await tx.done
 }
 
+export async function listKnowledgeStats(studySetId: string): Promise<KnowledgeStat[]> {
+  const db = await getDb()
+  return db.getAllFromIndex('knowledgeStats', 'studySetId', studySetId)
+}
+
+export async function saveKnowledgeStat(stat: KnowledgeStat): Promise<void> {
+  const db = await getDb()
+  await db.put('knowledgeStats', cloneForDb(stat))
+}
+
+export async function listMistakes(studySetId: string): Promise<MistakeEntry[]> {
+  const db = await getDb()
+  return db.getAllFromIndex('mistakes', 'studySetId', studySetId)
+}
+
+export async function saveMistakes(entries: MistakeEntry[]): Promise<void> {
+  if (!entries.length) return
+  const db = await getDb()
+  const tx = db.transaction('mistakes', 'readwrite')
+  await Promise.all(entries.map((entry) => tx.objectStore('mistakes').put(cloneForDb(entry))))
+  await tx.done
+}
+
+export async function deleteMistake(id: string): Promise<void> {
+  const db = await getDb()
+  await db.delete('mistakes', id)
+}
+
+export async function listSnapshots(studySetId: string): Promise<MasterySnapshot[]> {
+  const db = await getDb()
+  const snapshots = await db.getAllFromIndex('snapshots', 'studySetId', studySetId)
+  return snapshots.sort((a, b) => a.at - b.at)
+}
+
+export async function saveSnapshot(snapshot: MasterySnapshot): Promise<void> {
+  const db = await getDb()
+  await db.put('snapshots', cloneForDb(snapshot))
+}
+
+export function createKnowledgeStatId(studySetId: string, knowledgeId: string): string {
+  return `${studySetId}::${knowledgeId}`
+}
+
 export async function clearStudySets(): Promise<void> {
   const db = await getDb()
-  const tx = db.transaction(['studySets', 'attempts', 'reviewStats', 'assets'], 'readwrite')
+  const tx = db.transaction(['studySets', 'attempts', 'reviewStats', 'assets', 'knowledgeStats', 'mistakes', 'snapshots'], 'readwrite')
   await Promise.all([
     tx.objectStore('studySets').clear(),
     tx.objectStore('attempts').clear(),
     tx.objectStore('reviewStats').clear(),
     tx.objectStore('assets').clear(),
+    tx.objectStore('knowledgeStats').clear(),
+    tx.objectStore('mistakes').clear(),
+    tx.objectStore('snapshots').clear(),
   ])
   await tx.done
 }
 
 async function getDb(): Promise<IDBPDatabase<ReviewDb>> {
-  dbPromise ??= openDB<ReviewDb>('review-slide-tool', 3, {
+  dbPromise ??= openDB<ReviewDb>('review-slide-tool', 5, {
     upgrade(db) {
       if (!db.objectStoreNames.contains('studySets')) {
         const studySets = db.createObjectStore('studySets', { keyPath: 'id' })
@@ -163,6 +257,21 @@ async function getDb(): Promise<IDBPDatabase<ReviewDb>> {
       if (!db.objectStoreNames.contains('assets')) {
         const assets = db.createObjectStore('assets', { keyPath: 'id' })
         assets.createIndex('studySetId', 'studySetId')
+      }
+
+      if (!db.objectStoreNames.contains('knowledgeStats')) {
+        const knowledgeStats = db.createObjectStore('knowledgeStats', { keyPath: 'id' })
+        knowledgeStats.createIndex('studySetId', 'studySetId')
+      }
+
+      if (!db.objectStoreNames.contains('mistakes')) {
+        const mistakes = db.createObjectStore('mistakes', { keyPath: 'id' })
+        mistakes.createIndex('studySetId', 'studySetId')
+      }
+
+      if (!db.objectStoreNames.contains('snapshots')) {
+        const snapshots = db.createObjectStore('snapshots', { keyPath: 'id' })
+        snapshots.createIndex('studySetId', 'studySetId')
       }
     },
   })

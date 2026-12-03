@@ -1,4 +1,5 @@
-import type { GradedQuestion, ParsedQuestion } from '../types'
+import type { GradedQuestion, KnowledgeMastery, KnowledgePoint, ParsedQuestion } from '../types'
+import { computeMastery, graphMetrics as computeGraphMetrics, recitationQueue as computeRecitationQueue, type GraphMetrics } from '../services/knowledge/mastery'
 import { summarizeScore } from '../services/grading/grader'
 import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { countReviewQueue, filterQuestionPool } from '../services/quiz/session'
@@ -35,4 +36,20 @@ export function filteredResults(state: ReviewState): GradedQuestion[] {
     return state.results.filter((result) => result.status !== 'correct')
   }
   return state.results.filter((result) => result.status === state.resultFilter)
+}
+
+export function knowledgePoints(state: ReviewState): KnowledgePoint[] {
+  return state.currentSet?.knowledge ?? []
+}
+
+export function knowledgeMastery(state: ReviewState): Map<string, KnowledgeMastery> {
+  return computeMastery(knowledgePoints(state), state.currentSet?.questions ?? [], state.reviewStats, state.knowledgeStats)
+}
+
+export function graphMetrics(state: ReviewState, mastery: Map<string, KnowledgeMastery>): GraphMetrics {
+  return computeGraphMetrics(knowledgePoints(state), mastery, state.knowledgeStats)
+}
+
+export function recitationQueue(state: ReviewState, mastery: Map<string, KnowledgeMastery>): KnowledgePoint[] {
+  return computeRecitationQueue(knowledgePoints(state), mastery, state.knowledgeStats)
 }

@@ -2,6 +2,45 @@ import { describe, expect, it } from 'vitest'
 import { parseQuestions } from './questionParser'
 
 describe('parseQuestions', () => {
+  it('separates objective answers from explanations and restores unnumbered items', () => {
+    const questions = parseQuestions(`一、单项选择题（共 1 题）
+1．支持向量机的核心思想是？
+A．最小化误差
+B．最大化间隔
+参考答案：B　（最大化分类间隔。）
+二、填空题（共 2 题）
+1．用于建模的二维结构是______。
+参考答案：DataFrame　（二维结构。）
+用于表示一维结构的是______。
+参考答案：Series　（一维结构。）`)
+    expect(questions).toHaveLength(3)
+    expect(questions[0].answer).toBe('B')
+    expect(questions[0].explanation).toBe('最大化分类间隔。')
+    expect(questions[2].sourceLabel).toBe('填空题 2')
+    expect(questions[2].stem).not.toContain('参考答案')
+  })
+
+  it('keeps multiline short answers and programming subquestions together', () => {
+    const questions = parseQuestions(`四、简答题（共 1 题）
+1．解释数据集划分。
+参考答案：
+训练集用于拟合。
+测试集用于评估。
+五、编程题（共 1 题）
+编程题一（线性回归）
+使用以下数据训练模型。
+（1）准备数据。
+（2）调用 fit。
+参考答案：
+from sklearn.linear_model import LinearRegression
+model = LinearRegression()
+model.fit(X, y)`)
+    expect(questions).toHaveLength(2)
+    expect(questions[0].answer).toContain('测试集用于评估')
+    expect(questions[1].type).toBe('code')
+    expect(questions[1].stem).toContain('（2）调用 fit')
+    expect(questions[1].answer).toContain('model.fit(X, y)')
+  })
   it('parses numbered choice questions with compact options', () => {
     const questions = parseQuestions(`
 1.瀑布模型的存在问题是（  ）。

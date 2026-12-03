@@ -40,3 +40,10 @@ venv/
 *.njsproj
 *.sln
 *.sw?
+
+.venv/
+.runtime/
+.models/
+__pycache__/
+.pytest_cache/
+.env

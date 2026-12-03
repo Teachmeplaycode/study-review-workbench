@@ -7,7 +7,10 @@ from typing import Iterable, Sequence
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-D_DRIVE_ROOT = PROJECT_ROOT if PROJECT_ROOT.drive.upper().startswith("D:") else Path("D:/pyPrj/review-slide-tool-upload")
+D_DRIVE_ROOT = Path(os.environ.get("REVIEW_RUNTIME_ROOT", str(
+    PROJECT_ROOT if os.name != "nt" or PROJECT_ROOT.drive.upper().startswith("D:")
+    else Path("D:/pyPrj/review-slide-tool-upload")
+)))
 MODEL_ROOT = D_DRIVE_ROOT / ".models" / "paddleocr"
 WEB_OCR_MODEL_ROOT = D_DRIVE_ROOT / ".models" / "web-ocr"
 RUNTIME_ROOT = D_DRIVE_ROOT / ".runtime"
@@ -76,7 +79,7 @@ def normalize_box(points: Sequence[Sequence[float]], width: int, height: int) ->
     top = clamp(min(ys) / height)
     right = clamp(max(xs) / width)
     bottom = clamp(max(ys) / height)
-    return OcrBox(left, top, max(0.002, right - left), max(0.002, bottom - top))
+    return OcrBox(left, top, max(0.002, round(right - left, 6)), max(0.002, round(bottom - top, 6)))
 
 
 def union_boxes(boxes: Iterable[OcrBox], padding: float = 0.012) -> OcrBox:

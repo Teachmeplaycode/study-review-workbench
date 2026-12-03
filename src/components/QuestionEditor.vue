@@ -2,8 +2,9 @@
 import { computed } from 'vue'
 import { ChevronDown, Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
 import type { ParsedQuestion, QuestionOption, QuestionType } from '../types'
-import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import CodeTestEditor from './CodeTestEditor.vue'
 
 const props = defineProps<{
   question: ParsedQuestion
@@ -25,7 +26,7 @@ const emit = defineEmits<{
 
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 
-function patchText(field: 'stem' | 'answer', event: Event) {
+function patchText(field: 'stem' | 'answer' | 'explanation', event: Event) {
   emit('patch', props.question.id, { [field]: (event.target as HTMLTextAreaElement).value })
 }
 
@@ -62,16 +63,22 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
 
       <span v-if="visualOnly" class="visual-type-pill">图片题</span>
       <label v-else class="select-wrap">
-        <select :value="question.type" @change="patchType">
+        <select :value="question.type" aria-label="题型" @change="patchType">
           <option value="choice">选择题</option>
           <option value="true_false">判断题</option>
           <option value="blank">填空题</option>
           <option value="short">简答题</option>
+          <option value="code">编程题</option>
           <option value="cloze">挖空默写</option>
         </select>
         <ChevronDown :size="14" />
       </label>
     </header>
+
+    <div v-if="question.suggestedType" class="type-review-note">
+      <small class="warning">本地复核建议：{{ visualQuestionTypeLabel({ type: question.suggestedType }) }}</small>
+      <button type="button" class="mini-command" @click="emit('patch', question.id, { suggestedType: undefined })">保留当前题型</button>
+    </div>
 
     <QuestionVisualImage
       v-if="question.visual && assetUrl"
@@ -89,7 +96,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />
       </label>
 
-      <div v-if="question.type === 'choice'" class="option-list">
+      <div v-if="question.type === 'choice' || (question.suggestedType && question.options.length)" class="option-list">
         <label v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`">
           <input
             class="option-label"
@@ -102,7 +109,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
             <Trash2 :size="15" />
           </button>
         </label>
-        <button type="button" class="mini-command" @click="emit('addOption', question.id)">
+        <button v-if="question.type === 'choice'" type="button" class="mini-command" @click="emit('addOption', question.id)">
           <Plus :size="14" /> 添加选项
         </button>
       </div>
@@ -111,6 +118,8 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <span>标准答案</span>
         <textarea :value="question.answer" rows="3" @input="patchText('answer', $event)" />
       </label>
+      <label class="field"><span>解析 {{ question.answerSource === 'ai' ? '· AI 生成答案' : '' }}</span><textarea :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" /></label>
+      <CodeTestEditor v-if="question.type === 'code'" :question="question" @update="emit('patch', question.id, { programming: $event })" />
     </template>
 
     <footer>

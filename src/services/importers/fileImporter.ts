@@ -1,4 +1,3 @@
-import mammoth from 'mammoth'
 import type { ImportedOcr, ImportedText, ImportOptions, OcrLine, OcrPage } from '../../types'
 
 const TEXT_EXTENSIONS = new Set(['md', 'markdown', 'txt'])
@@ -18,6 +17,7 @@ export async function importStudyFile(file: File, options: ImportOptions = { tex
   }
 
   if (extension === 'docx') {
+    const { default: mammoth } = await import('mammoth')
     const arrayBuffer = await file.arrayBuffer()
     const result = await mammoth.extractRawText({ arrayBuffer })
     const text = normalizeText(result.value)

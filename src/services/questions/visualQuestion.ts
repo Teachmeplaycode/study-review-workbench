@@ -42,6 +42,7 @@ export function visualQuestionTypeLabel(question: Pick<ParsedQuestion, 'type' | 
     true_false: '判断题',
     blank: '填空题',
     short: '简答题',
+    code: '编程题',
     cloze: '挖空默写',
   }
   return labels[question.type]
