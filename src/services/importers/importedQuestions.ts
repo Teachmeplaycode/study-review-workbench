@@ -1,6 +1,7 @@
 import type { ImportedText, OcrPage, ParsedQuestion } from '../../types'
 import { parseQuestions } from '../parser/questionParser'
 import { normalizeVisualOnlyQuestions } from '../questions/visualQuestion'
+import { restoreQuestionType } from '../questions/questionTypes'
 import {
   attachOcrVisuals,
   imagePagesToQuestions,
@@ -8,7 +9,7 @@ import {
 } from './ocrVisuals'
 
 export function buildQuestionsFromImport(imported: ImportedText): ParsedQuestion[] {
-  if (imported.questions) return imported.questions
+  if (imported.questions) return imported.questions.map(restoreQuestionType)
   if (!imported.ocr) return parseQuestions(imported.text)
   if (imported.ocr.sourceKind === 'image') return imagePagesToQuestions(imported.ocr.pages)
   return buildQuestionsFromOcrPages(

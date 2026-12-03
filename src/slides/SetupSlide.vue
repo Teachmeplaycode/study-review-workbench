@@ -2,18 +2,12 @@
 import { Play } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useReviewStore } from '../stores/review'
-import type { QuestionType, ReviewMode } from '../types'
-import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { PRACTICE_QUESTION_TYPES, type QuestionType, type ReviewMode } from '../types'
+import { isVisualOnlyQuestion, QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
 
 const store = useReviewStore()
 
-const typeOptions: { label: string; value: QuestionType }[] = [
-  { label: '选择题', value: 'choice' },
-  { label: '判断题', value: 'true_false' },
-  { label: '填空题', value: 'blank' },
-  { label: '简答题', value: 'short' },
-  { label: '编程题', value: 'code' },
-]
+const typeOptions = PRACTICE_QUESTION_TYPES.map((value) => ({ label: QUESTION_TYPE_LABELS[value], value }))
 
 const reviewModeOptions: { label: string; description: string; value: ReviewMode }[] = [
   { label: '全题随机', description: '从当前启用题目中随机抽取', value: 'random' },

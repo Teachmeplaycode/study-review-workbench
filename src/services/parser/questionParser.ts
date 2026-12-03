@@ -1,5 +1,5 @@
 import type { ParsedQuestion, QuestionOption, QuestionType } from '../../types'
-import { parseAnnotatedQuestions } from './annotatedQuestions'
+import { annotatedAnswerMarker, hasLanguageSections, parseAnnotatedQuestions } from './annotatedQuestions'
 
 type Block = {
   title: string
@@ -7,7 +7,7 @@ type Block = {
   raw: string
 }
 
-const ANSWER_PATTERN = /^\s*(?:答案|参考答案|回答|答)\s*[:：]\s*(.+)\s*$/i
+const ANSWER_PATTERN = annotatedAnswerMarker
 const NUMBERED_PATTERN = /^\s*(?:#{1,6}\s*)?(?:(?:\d+[.)．。、]?)|(?:[（(]\d+[）)])|[①②③④⑤⑥⑦⑧⑨⑩]|(?:[一二三四五六七八九十]+[、.)．。]))\s*(.+?)\s*$/
 const OPTION_PREFIX_PATTERN = /^\s*([A-Ha-h])\s*[.．、]\s*(.+)\s*$/
 const TRUE_FALSE_PATTERN = /^[√×xX对错正确错误TＦFtf]+$/
@@ -32,7 +32,7 @@ const QUESTION_HINTS = [
 export function parseQuestions(input: string): ParsedQuestion[] {
   const text = normalizeSource(input)
   if (!text) return []
-  if (/^\s*(?:参考答案|答案|回答|答)\s*[:：]/m.test(text)) {
+  if (text.split('\n').some((line) => annotatedAnswerMarker.test(line)) || hasLanguageSections(text)) {
     const annotated = parseAnnotatedQuestions(text)
     if (annotated.length) return annotated
   }

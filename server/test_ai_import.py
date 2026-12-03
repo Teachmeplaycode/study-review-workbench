@@ -50,6 +50,90 @@ def test_chunks_keep_unnumbered_answer_pairs_together():
     assert all(chunk.rstrip().splitlines()[-1].startswith('参考答案：') for chunk in chunks)
 
 
+def test_english_reading_chunks_keep_questions_with_their_passage():
+    text = 'Reading Comprehension\nPassage 1\n' + 'A long first passage. ' * 10 + '\n1. First question?\n2. Second question?\nPassage 2\nAnother article.\n3. Third question?'
+    chunks = chunk_text(text, target=90)
+    assert len(chunks) == 2
+    assert all(value in chunks[0] for value in ('A long first passage.', '1. First question?', '2. Second question?'))
+    assert all(value in chunks[1] for value in ('Reading Comprehension', 'Another article.', '3. Third question?'))
+
+
+def test_split_english_vocabulary_chunks_keep_section_and_answer_pairs():
+    text = '## Vocabulary\n' + '\n'.join(f'Translate the word number {i}.\nAnswer: word {i}' for i in range(10))
+    chunks = chunk_text(text, target=100)
+    assert len(chunks) > 1
+    assert all(chunk.startswith('## Vocabulary\n') for chunk in chunks)
+    assert sum(chunk.count('Answer:') for chunk in chunks) == 10
+    assert all(chunk.rstrip().splitlines()[-1].startswith('Answer:') for chunk in chunks)
+
+
+def test_english_reference_aliases_are_positional_and_only_from_source():
+    items = [
+        {'type': 'vocabulary', 'stem': 'Translate “发现”.', 'answer': ' discover ', 'answerSource': 'source'},
+        {'type': 'passage_cloze', 'stem': 'I ______ home and ______ her.', 'answerSource': 'source',
+         'blankAnswers': [[' went ', 'returned', 'went'], ['met']]},
+        {'type': 'passage_cloze', 'stem': 'I ______ home and ______ her.', 'answer': 'went, met', 'answerSource': 'source',
+         'blankAnswers': [['went']]},
+        {'type': 'vocabulary', 'stem': 'Translate “找出”.', 'answer': 'find out', 'answerSource': 'ai',
+         'blankAnswers': [['find out']]},
+        {'type': 'writing', 'stem': 'Write about your day.', 'answer': 'A sample.', 'answerSource': 'source',
+         'blankAnswers': [['A sample.']]},
+    ]
+    vocabulary, cloze, incomplete, guess, writing = normalize_batch(json.dumps({'questions': items, 'hasMore': False}))['questions']
+    assert vocabulary['blankAnswers'] == [['discover']]
+    assert cloze['blankAnswers'] == [['went', 'returned'], ['met']]
+    assert cloze['answer'] == 'went / returned；met' and cloze['answerSource'] == 'source'
+    assert incomplete['blankAnswers'] == [] and any('自评' in warning for warning in incomplete['warnings'])
+    assert guess['blankAnswers'] == [] and guess['answerSource'] == 'ai'
+    assert writing['blankAnswers'] == []
+    normalize_source_labels([vocabulary, cloze])
+    assert [q['sourceLabel'] for q in (vocabulary, cloze)] == ['词汇 1', '完形填空 1']
+
+
+@pytest.mark.parametrize("kind", ["reading", "passage_cloze"])
+def test_reading_and_cloze_choices_require_a_source_key(kind):
+    item = {'type': kind, 'stem': 'Which form is correct?',
+            'options': ['a. They are', 'b. They is'], 'answer': ['a'], 'answerSource': 'source'}
+    raw = json.dumps({'questions': [item, {**item, 'answerSource': 'ai'}], 'hasMore': False})
+    source, guessed = normalize_batch(raw)['questions']
+    assert [option['label'] for option in source['options']] == ['A', 'B']
+    assert source['answer'] == 'A'
+    assert guessed['answer'] == '' and guessed['answerSource'] == 'missing'
+    generated, _ = normalize_batch(raw, generated=True)['questions']
+    assert generated['answer'] == 'A' and generated['answerSource'] == 'ai'
+
+
+def test_open_reading_keeps_reference_even_when_options_are_unusable():
+    item = {'type': 'reading', 'stem': 'Why did the character leave?', 'answer': 'She had a train to catch.',
+            'answerSource': 'source'}
+    raw = json.dumps({'questions': [item, {**item, 'options': ['A. She was tired.']}], 'hasMore': False})
+    open_reading, incomplete = normalize_batch(raw)['questions']
+    for question in (open_reading, incomplete):
+        assert question['type'] == 'reading' and question['options'] == []
+        assert question['answer'] == item['answer']
+    assert '选项不完整' in incomplete['warnings'][0]
+
+
+def test_language_import_does_not_send_questions_to_generic_type_review(tmp_path):
+    async def run():
+        item = {'type': 'vocabulary', 'stem': 'Translate “发现”.', 'answer': 'discover', 'answerSource': 'source'}
+
+        def handler(request):
+            assert request.url.path == '/chat/completions'
+            return response_for({'questions': [item], 'hasMore': False})
+
+        service = AiImportService(tmp_path / 'ai.sqlite', transport=httpx.MockTransport(handler))
+        service.save_settings(AiSettingsInput(apiKey='mock-test-key', localTypeReview=True))
+        job = await service.create_job('words.md', '1. Translate “发现”.\nAnswer: discover')
+        await service.tasks[job['id']]
+        completed = service.get_job(job['id'])
+        assert completed['status'] == 'complete', completed['error']
+        assert completed['result']['typeReview']['total'] == 0
+        assert completed['result']['questions'][0]['type'] == 'vocabulary'
+
+    asyncio.run(run())
+
+
 def test_settings_are_masked_and_empty_key_clears_environment_key(tmp_path):
     service = AiImportService(tmp_path / 'ai.sqlite')
     saved = service.save_settings(AiSettingsInput(apiKey='test-secret-only', model='deepseek-flash'))

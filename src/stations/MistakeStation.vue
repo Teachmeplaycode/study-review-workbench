@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { Check, ChevronDown, RotateCcw, Swords, Trash2, Undo2 } from 'lucide-vue-next'
 import { useReviewStore } from '../stores/review'
 import { MISTAKE_REASONS, RESOLVE_STREAK } from '../services/mistakes/mistakeBook'
-import { visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { isChoiceQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import type { MistakeEntry, MistakeReason, ParsedQuestion, QuestionType } from '../types'
 
 type StatusFilter = 'open' | 'resolved' | 'all'
@@ -65,7 +65,7 @@ function answerText(value: string | string[] | undefined, item: ParsedQuestion) 
   const text = Array.isArray(value) ? value.filter(Boolean).join('；') : value ?? ''
   if (!text.trim()) return '未作答'
   if (item.type === 'true_false') return text === '√' ? '正确' : text === '×' ? '错误' : text
-  if (item.type === 'choice') {
+  if (isChoiceQuestion(item)) {
     return text.split('').map((label) => {
       const option = item.options.find((candidate) => candidate.label === label)
       return option ? `${label}. ${option.text}` : label
@@ -180,7 +180,7 @@ function resetFilters() {
 
           <h3 class="mistake-card__stem">{{ question(entry).stem }}</h3>
 
-          <ul v-if="question(entry).type === 'choice' && question(entry).options.length" class="mistake-options">
+          <ul v-if="isChoiceQuestion(question(entry)) && question(entry).options.length" class="mistake-options">
             <li v-for="option in question(entry).options" :key="option.label" :class="{ correct: optionState(entry, option.label).correct, picked: optionState(entry, option.label).picked && !optionState(entry, option.label).correct }">
               <span class="mistake-options__label">{{ option.label }}</span>{{ option.text }}
               <span v-if="optionState(entry, option.label).picked" class="mistake-options__tag">你的选择</span>

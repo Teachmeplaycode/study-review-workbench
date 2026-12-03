@@ -27,6 +27,17 @@ describe('gradeQuestion', () => {
     expect(gradeQuestion({ ...baseQuestion, type: 'choice', answer: 'AC' }, ['A']).status).toBe('wrong')
   })
 
+  it('grades reading and cloze selections while leaving open reading for self assessment', () => {
+    const options = [ { label: 'A', text: 'By car' }, { label: 'B', text: 'On foot' } ]
+    const reading: QuizQuestion = { ...baseQuestion, type: 'reading', sourceType: 'reading', options, answer: 'B' }
+    const cloze: QuizQuestion = { ...reading, type: 'passage_cloze', sourceType: 'passage_cloze' }
+    const correct = gradeQuestion(reading, 'B')
+    const incorrect = gradeQuestion(cloze, 'A')
+    const open = gradeQuestion({ ...reading, options: [], answer: 'She walked to school.' }, 'She went on foot.')
+    expect([correct.status, incorrect.status, open.status]).toEqual(['correct', 'wrong', 'review'])
+    expect(summarizeScore([correct, incorrect, open])).toBe(50)
+  })
+
   it('keeps code and missing answers for self assessment', () => {
     expect(gradeQuestion({ ...baseQuestion, type: 'code' }, 'print(1)').status).toBe('review')
     expect(gradeQuestion({ ...baseQuestion, answer: '' }, '').status).toBe('review')

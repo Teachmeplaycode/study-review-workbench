@@ -1,6 +1,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { Attempt, GradedQuestion, KnowledgeStat, MasterySnapshot, MistakeEntry, QuestionReviewStat, StudyAsset, StudySet } from '../../types'
 import { summarizeScore } from '../grading/grader'
+import { restoreQuestionType } from '../questions/questionTypes'
 
 export async function reviseAttemptAssessment(attemptId: string, questionId: string, status: 'correct' | 'review' | 'wrong'): Promise<void> {
   const db = await getDb()
@@ -92,7 +93,7 @@ export async function saveStudySet(studySet: StudySet): Promise<void> {
 export async function listStudySets(): Promise<StudySet[]> {
   const db = await getDb()
   const sets = await db.getAllFromIndex('studySets', 'updatedAt')
-  return sets.sort((a, b) => b.updatedAt - a.updatedAt)
+  return sets.map((set) => ({ ...set, questions: set.questions.map(restoreQuestionType) })).sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
 export async function saveAttempt(attempt: Attempt): Promise<void> {

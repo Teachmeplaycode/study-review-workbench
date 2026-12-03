@@ -2,8 +2,9 @@
 import { computed, ref } from 'vue'
 import { Check, Circle, PenLine } from 'lucide-vue-next'
 import type { QuizQuestion } from '../types'
+import { languageAnswerGroups } from '../services/grading/language'
 import { splitExpectedAnswer } from '../services/grading/normalize'
-import { isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import AnswerAssist from './AnswerAssist.vue'
 import { useReviewStore } from '../stores/review'
@@ -41,12 +42,20 @@ function onEssayKey(event: KeyboardEvent) {
 const selectedText = computed(() => (Array.isArray(props.value) ? props.value.join(' ') : props.value ?? ''))
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const typeLabel = computed(() => visualQuestionTypeLabel(props.question))
+const choice = computed(() => isChoiceQuestion(props.question))
+const passageParts = computed(() => props.question.type === 'passage_cloze' && !choice.value ? props.question.stem.split(/(_{2,})/) : [])
+const passageBlankCount = computed(() => Math.floor(passageParts.value.length / 2))
 const blankCount = computed(() => {
+  if (props.question.type === 'vocabulary' || props.question.type === 'passage_cloze') {
+    return Math.max(1, passageBlankCount.value, languageAnswerGroups(props.question).length)
+  }
   if (props.question.type === 'cloze') return props.question.cloze?.blanks.length ?? 0
   if (props.question.blankAnswers?.length) return props.question.blankAnswers.length
   return Math.max(1, splitExpectedAnswer(props.question.answer).length)
 })
-const multiple = computed(() => props.question.type === 'choice' && /^[A-H]{2,}$/.test(props.question.answer))
+const inlinePassage = computed(() => !visualOnly.value && passageBlankCount.value > 0 && passageBlankCount.value === blankCount.value)
+const multiple = computed(() => choice.value && /^[A-H]{2,}$/.test(props.question.answer))
+const essayLabel = computed(() => props.question.type === 'translation' ? '输入你的译文' : props.question.type === 'writing' ? '输入你的作文' : '输入你的答案')
 
 function select(value: string) {
   if (multiple.value) {
@@ -94,7 +103,22 @@ function blankIndex(part: string): number {
       </span>
     </header>
 
-    <h2>{{ question.stem }}</h2>
+    <h2 v-if="!inlinePassage">{{ question.stem }}</h2>
+    <div v-else class="cloze-answer cloze-passage">
+      <p>
+        <template v-for="(part, index) in passageParts" :key="index">
+          <input
+            v-if="index % 2"
+            :value="blankValue(Math.floor(index / 2))"
+            :aria-label="`第 ${Math.floor(index / 2) + 1} 空`"
+            autocomplete="off"
+            spellcheck="false"
+            @input="setBlank(Math.floor(index / 2), $event)"
+          />
+          <span v-else>{{ part }}</span>
+        </template>
+      </p>
+    </div>
 
     <QuestionVisualImage
       v-if="question.visual && assetUrl"
@@ -108,7 +132,7 @@ function blankIndex(part: string): number {
 
     <template v-else>
       <p v-if="multiple" class="setup-hint">本题为多选题，请选择所有符合的选项。</p>
-      <div v-if="question.type === 'choice'" class="choice-grid">
+      <div v-if="choice" class="choice-grid">
         <button
           v-for="option in question.options"
           :key="option.label"
@@ -155,12 +179,33 @@ function blankIndex(part: string): number {
         />
       </div>
 
+      <template v-else-if="question.type === 'vocabulary' || question.type === 'passage_cloze'">
+        <div v-if="!inlinePassage" class="blank-list">
+          <input
+            v-for="blank in blankCount"
+            :key="blank"
+            :value="blankValue(blank - 1)"
+            :aria-label="question.type === 'vocabulary' && blankCount === 1 ? '填写词汇或释义' : `第 ${blank} 空`"
+            :placeholder="question.type === 'vocabulary' && blankCount === 1 ? '填写词汇或释义' : `第 ${blank} 空`"
+            autocomplete="off"
+            spellcheck="false"
+            @input="setBlank(blank - 1, $event)"
+          />
+        </div>
+      </template>
+
       <label v-else class="essay-box">
-        <span><PenLine :size="16" /> 输入你的答案</span>
-        <textarea :value="selectedText" rows="8" @input="setText" @keydown="onEssayKey" />
+        <span><PenLine :size="16" /> {{ essayLabel }}</span>
+        <textarea :value="selectedText" :rows="question.type === 'translation' ? 5 : 8" @input="setText" @keydown="onEssayKey" />
       </label>
 
       <AnswerAssist v-if="assistEligible" ref="assist" :question="question" :value="value" @insert="insertSuggestion" />
     </template>
   </article>
 </template>
+
+<style scoped>
+.cloze-passage p {
+  white-space: pre-wrap;
+}
+</style>

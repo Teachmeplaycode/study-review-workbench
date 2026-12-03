@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from server.ai_import import AiImportService, AiSettingsInput
 from server.answer_assist import AssistInput, clean_output, redact, secrets_for
 from server.main import app
-from server.study_agent import KNOWLEDGE_PROMPT, LINK_PROMPT, QUESTION_PROMPT, FROM_QUESTIONS_PROMPT, chunk_material, merge_points, parse_points, resolve_title_links
+from server.study_agent import KNOWLEDGE_PROMPT, LINK_PROMPT, QUESTION_PROMPT, FROM_QUESTIONS_PROMPT, chunk_material, generate_questions, merge_points, parse_points, resolve_title_links
 
 POINTS = {"points": [
     {"title": "归一化", "chapter": "数据预处理", "summary": "归一化把特征缩放到 [0,1] 区间。", "keyPoints": ["公式为 (x-min)/(max-min)", "对异常值敏感"],
@@ -90,6 +90,22 @@ def test_material_job_builds_knowledge_graph_and_linked_questions(tmp_path):
         assert not any("AI 生成" in w for q in questions for w in q["warnings"])
         assert seen == [KNOWLEDGE_PROMPT, LINK_PROMPT, QUESTION_PROMPT]
     asyncio.run(run())
+
+
+def test_material_generation_accepts_vocabulary_with_original_knowledge_links():
+    point = {'id': 'vocab_point', 'title': 'discover', 'summary': 'discover 意为发现', 'keyPoints': [], 'importance': 2}
+
+    async def chat(system, parts, instruction, parse):
+        assert system == QUESTION_PROMPT and '题型从 vocabulary 中选择' in instruction
+        return parse(json.dumps({'questions': [
+            {'type': 'vocabulary', 'stem': 'Translate “发现”.', 'answer': 'discover',
+             'blankAnswers': [['discover']], 'knowledgeIds': ['k1']},
+        ], 'hasMore': False}))
+
+    result, = asyncio.run(generate_questions(chat, [point], 1, ['vocabulary'], lambda **_: None))
+    assert result['answerSource'] == 'ai'
+    assert result['blankAnswers'] == [['discover']]
+    assert result['knowledgeIds'] == ['vocab_point']
 
 
 def test_local_generator_needs_no_api_key_and_calls_ollama(tmp_path):

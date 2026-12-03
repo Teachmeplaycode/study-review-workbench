@@ -6,7 +6,7 @@ import ProgrammingWorkbench from '../components/ProgrammingWorkbench.vue'
 import QuestionStrip from '../components/QuestionStrip.vue'
 import QuestionNumbers from '../components/QuestionNumbers.vue'
 import { useReviewStore } from '../stores/review'
-import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { hasAnswer } from '../stores/reviewHelpers'
 
 const store = useReviewStore()
@@ -51,7 +51,7 @@ function onAnswer(questionId: string, value: string | string[]) {
   clearTimeout(advanceTimer)
   const question = currentQuestion.value
   if (!store.uiPrefs.autoAdvance || !question || question.id !== questionId) return
-  const single = question.type === 'true_false' || (question.type === 'choice' && !/^[A-H]{2,}$/.test(question.answer))
+  const single = question.type === 'true_false' || (isChoiceQuestion(question) && !/^[A-H]{2,}$/.test(question.answer))
   if (!single || store.activeQuestionIndex >= total.value - 1) return
   const index = store.activeQuestionIndex
   advanceTimer = setTimeout(() => {

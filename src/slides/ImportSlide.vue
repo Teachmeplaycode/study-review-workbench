@@ -5,7 +5,8 @@ import FileDrop from '../components/FileDrop.vue'
 import AiImportSettings from '../components/AiImportSettings.vue'
 import MasteryRing from '../components/MasteryRing.vue'
 import { useReviewStore } from '../stores/review'
-import type { ImportMode, QuestionType, StudySet } from '../types'
+import { READING_WRITING_QUESTION_TYPES, type ImportMode, type QuestionType, type StudySet } from '../types'
+import { QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
 
 const store = useReviewStore()
 
@@ -14,6 +15,7 @@ const typeOptions: { value: QuestionType; label: string }[] = [
   { value: 'true_false', label: '判断' },
   { value: 'blank', label: '填空' },
   { value: 'short', label: '简答' },
+  ...READING_WRITING_QUESTION_TYPES.map((value) => ({ value, label: QUESTION_TYPE_LABELS[value] })),
 ]
 
 const materialMode = computed(() => store.importMode === 'material')

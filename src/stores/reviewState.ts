@@ -20,6 +20,7 @@ import type {
 } from '../types'
 import { readAssistSettings, type AssistSettings, type AssistStatus } from '../services/assist/answerAssist'
 import { readUiPrefs, type UiPrefs } from '../services/db/uiPrefs'
+import { PRACTICE_QUESTION_TYPES } from '../types'
 
 export type Station = 'graph' | 'recite' | 'mistakes'
 export type SettingsTab = 'api' | 'ollama' | 'usage' | 'judge' | 'interface'
@@ -84,7 +85,7 @@ export function createReviewState(): ReviewState {
     reviewStats: [],
     quizConfig: {
       count: 20,
-      types: ['choice', 'true_false', 'blank', 'short', 'code'],
+      types: [...PRACTICE_QUESTION_TYPES],
       enableCloze: false,
       clozeRatio: 0.3,
       reviewMode: 'random',

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { ChevronDown, Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
-import type { ParsedQuestion, QuestionOption, QuestionType } from '../types'
-import { isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { QUESTION_TYPES, type ParsedQuestion, type QuestionOption, type QuestionType } from '../types'
+import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import CodeTestEditor from './CodeTestEditor.vue'
 
@@ -25,9 +25,15 @@ const emit = defineEmits<{
 }>()
 
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
+const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].includes(props.question.type))
+const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
+const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
 
 function patchText(field: 'stem' | 'answer' | 'explanation', event: Event) {
-  emit('patch', props.question.id, { [field]: (event.target as HTMLTextAreaElement).value })
+  const value = (event.target as HTMLTextAreaElement).value
+  const patch: Partial<ParsedQuestion> = { [field]: value }
+  if (field === 'answer' && allowsAliases.value) patch.blankAnswers = props.question.blankAnswers
+  emit('patch', props.question.id, patch)
 }
 
 function patchEnabled(event: Event) {
@@ -36,6 +42,13 @@ function patchEnabled(event: Event) {
 
 function patchType(event: Event) {
   emit('patch', props.question.id, { type: (event.target as HTMLSelectElement).value as QuestionType })
+}
+
+function patchAliases(event: Event) {
+  const value = (event.target as HTMLTextAreaElement).value
+  const rows = props.question.type === 'passage_cloze' ? value.split('\n') : [value.replaceAll('\n', '|')]
+  const blankAnswers = value.trim() ? rows.map((line) => line.split('|').map((answer) => answer.trim()).filter(Boolean)) : undefined
+  emit('patch', props.question.id, { blankAnswers })
 }
 
 function patchOption(optionIndex: number, field: keyof QuestionOption, event: Event) {
@@ -64,12 +77,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       <span v-if="visualOnly" class="visual-type-pill">图片题</span>
       <label v-else class="select-wrap">
         <select :value="question.type" aria-label="题型" @change="patchType">
-          <option value="choice">选择题</option>
-          <option value="true_false">判断题</option>
-          <option value="blank">填空题</option>
-          <option value="short">简答题</option>
-          <option value="code">编程题</option>
-          <option value="cloze">挖空默写</option>
+          <option v-for="type in QUESTION_TYPES" :key="type" :value="type">{{ QUESTION_TYPE_LABELS[type] }}</option>
         </select>
         <ChevronDown :size="14" />
       </label>
@@ -96,7 +104,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />
       </label>
 
-      <div v-if="question.type === 'choice' || (question.suggestedType && question.options.length)" class="option-list">
+      <div v-if="allowsOptions || (question.suggestedType && question.options.length)" class="option-list">
         <label v-for="(option, optionIndex) in question.options" :key="`${question.id}-${optionIndex}`">
           <input
             class="option-label"
@@ -109,7 +117,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
             <Trash2 :size="15" />
           </button>
         </label>
-        <button v-if="question.type === 'choice'" type="button" class="mini-command" @click="emit('addOption', question.id)">
+        <button v-if="allowsOptions" type="button" class="mini-command" @click="emit('addOption', question.id)">
           <Plus :size="14" /> 添加选项
         </button>
       </div>
@@ -117,6 +125,11 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       <label class="field">
         <span>标准答案</span>
         <textarea :value="question.answer" rows="3" @input="patchText('answer', $event)" />
+      </label>
+      <label v-if="allowsAliases" class="field">
+        <span>可接受答案</span>
+        <textarea :value="aliases" rows="2" @change="patchAliases" />
+        <small class="muted">{{ question.type === 'passage_cloze' ? '每行对应一个空，备选答案用 | 分隔。' : '多个等价答案用 | 分隔。' }}</small>
       </label>
       <label class="field"><span>解析 {{ question.answerSource === 'ai' ? '· AI 生成答案' : '' }}</span><textarea :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" /></label>
       <CodeTestEditor v-if="question.type === 'code'" :question="question" @update="emit('patch', question.id, { programming: $event })" />

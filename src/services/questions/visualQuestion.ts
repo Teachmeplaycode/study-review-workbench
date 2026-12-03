@@ -1,6 +1,10 @@
-import type { ParsedQuestion, QuizQuestion } from '../../types'
+import type { ParsedQuestion, QuestionType } from '../../types'
 
 type VisualQuestion = Pick<ParsedQuestion, 'visual'>
+
+export function isChoiceQuestion(question: Pick<ParsedQuestion, 'type' | 'options'>): boolean {
+  return question.type === 'choice' || (['reading', 'passage_cloze'].includes(question.type) && question.options.length >= 2)
+}
 
 export function isVisualOnlyQuestion(question: VisualQuestion): boolean {
   return Boolean(question.visual && question.visual.source !== 'synthetic_text')
@@ -34,16 +38,21 @@ export function normalizeVisualOnlyQuestions(questions: ParsedQuestion[]): Parse
   })
 }
 
-export function visualQuestionTypeLabel(question: Pick<ParsedQuestion, 'type' | 'visual'>): string {
+export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
+  choice: '选择题',
+  true_false: '判断题',
+  blank: '填空题',
+  short: '简答题',
+  code: '编程题',
+  cloze: '挖空默写',
+  reading: '阅读理解',
+  writing: '写作',
+  passage_cloze: '完形填空',
+  translation: '翻译',
+  vocabulary: '词汇',
+}
+
+export function visualQuestionTypeLabel(question: Pick<ParsedQuestion, 'type'> & VisualQuestion): string {
   if (isVisualOnlyQuestion(question)) return '图片题'
-  if (question.type === 'cloze') return '挖空默写'
-  const labels: Record<QuizQuestion['type'], string> = {
-    choice: '选择题',
-    true_false: '判断题',
-    blank: '填空题',
-    short: '简答题',
-    code: '编程题',
-    cloze: '挖空默写',
-  }
-  return labels[question.type]
+  return QUESTION_TYPE_LABELS[question.type]
 }

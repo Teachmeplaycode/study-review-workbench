@@ -39,14 +39,14 @@ import {
   saveMistakes,
   saveSnapshot,
 } from '../services/db/indexedDb'
-import { gradeQuestion, gradeQuiz, summarizeScore } from '../services/grading/grader'
+import { canSelfAssessResult, gradeQuestion, gradeQuiz, summarizeScore } from '../services/grading/grader'
+import { PRACTICE_QUESTION_TYPES } from '../types'
 import { defaultCodeLanguage, runCode } from '../services/judge/codeJudge'
 import { rescanPageWithBrowserOcr } from '../services/importers/browserOcr'
 import { importStudyFile } from '../services/importers/fileImporter'
 import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../services/importers/importedQuestions'
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
-import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
 import { fetchAssistStatus, hintPenalty, writeAssistSettings, type AssistSettings } from '../services/assist/answerAssist'
@@ -716,7 +716,7 @@ export const useReviewStore = defineStore('review', {
       if (!this.currentSet || this.submitting) return
       this.clampQuizCount()
       const quizQuestions = pool
-        ? buildQuizSession(pool, { ...this.quizConfig, count: pool.length, reviewMode: 'mistakes_first', types: ['choice', 'true_false', 'blank', 'short', 'code'] }, this.reviewStats)
+        ? buildQuizSession(pool, { ...this.quizConfig, count: pool.length, reviewMode: 'mistakes_first', types: [...PRACTICE_QUESTION_TYPES] }, this.reviewStats)
         : buildQuizSession(this.currentSet.questions, this.quizConfig, this.reviewStats)
       if (!quizQuestions.length) return
       this.quizQuestions = quizQuestions
@@ -854,7 +854,7 @@ export const useReviewStore = defineStore('review', {
 
     async selfAssessResult(questionId: string, status: 'correct' | 'review' | 'wrong') {
       const result = this.results.find((item) => item.question.id === questionId)
-      if (!result || result.codeResult || (!isVisualOnlyQuestion(result.question) && !['code', 'short'].includes(result.question.type) && result.question.answer.trim())) return
+      if (!result || !canSelfAssessResult(result)) return
 
       result.status = status
       result.score = status === 'correct' ? 1 : 0

@@ -2,6 +2,30 @@ import { describe, expect, it } from 'vitest'
 import { parseQuestions } from './questionParser'
 
 describe('parseQuestions', () => {
+  it('imports annotated reading, vocabulary, cloze and writing as independent types', () => {
+    const questions = parseQuestions(`## Reading Comprehension
+Mia missed the bus and walked to school.
+1. How did Mia get to school?
+A. By train
+B. On foot
+Answer: b
+## 英语词汇题
+1. 写出 take care of 的同义短语。
+答案：look after | care for
+## 完形填空
+1. I ____ home ____ a walk.
+Answer: went；after | following
+## Writing
+1. Write a short email inviting a friend to visit.`)
+    expect(questions.map((item) => item.type)).toEqual(['reading', 'vocabulary', 'passage_cloze', 'writing'])
+    expect(questions[0].answer).toBe('B')
+    expect(questions[0].stem).toContain('Mia missed the bus')
+    expect(questions[0].options.map((option) => option.text)).toEqual(['By train', 'On foot'])
+    expect(questions[1].blankAnswers).toEqual([['look after', 'care for']])
+    expect(questions[2].blankAnswers).toEqual([['went'], ['after', 'following']])
+    expect(questions[3]).toMatchObject({ answer: '', answerSource: 'missing' })
+  })
+
   it('separates objective answers from explanations and restores unnumbered items', () => {
     const questions = parseQuestions(`一、单项选择题（共 1 题）
 1．支持向量机的核心思想是？

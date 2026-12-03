@@ -1,6 +1,10 @@
-export const QUESTION_TYPES = ['choice', 'true_false', 'blank', 'short', 'code', 'cloze'] as const
+export const READING_WRITING_QUESTION_TYPES = ['reading', 'writing', 'passage_cloze', 'translation', 'vocabulary'] as const
+export const PRACTICE_QUESTION_TYPES = ['choice', 'true_false', 'blank', 'short', 'code', ...READING_WRITING_QUESTION_TYPES] as const
+export const QUESTION_TYPES = [...PRACTICE_QUESTION_TYPES, 'cloze'] as const
 
 export type QuestionType = (typeof QUESTION_TYPES)[number]
+
+export type ReadingWritingQuestionType = (typeof READING_WRITING_QUESTION_TYPES)[number]
 
 export type QuestionOption = {
   label: string

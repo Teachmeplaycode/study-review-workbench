@@ -1,7 +1,9 @@
 import type { CodeReview, CodeSubmission, GradedQuestion, GradeStatus, QuizQuestion, UserAnswer } from '../../types'
-import { isVisualOnlyQuestion } from '../questions/visualQuestion'
+import { isReadingWritingQuestionType } from '../questions/questionTypes'
+import { isChoiceQuestion, isVisualOnlyQuestion } from '../questions/visualQuestion'
 import { CODE_VERDICT_LABELS } from '../judge/codeJudge'
 import { jaccardSimilarity, keywordCoverage, normalizeAnswer, splitExpectedAnswer } from './normalize'
+import { gradeLanguageQuestion, isLanguageObjective } from './language'
 
 export function gradeQuiz(questions: QuizQuestion[], answers: UserAnswer[], codeSubmissions: Record<string, CodeSubmission> = {}, codeReviews: Record<string, CodeReview> = {}): GradedQuestion[] {
   const answerMap = new Map(answers.map((answer) => [answer.questionId, answer.value]))
@@ -17,6 +19,12 @@ const REVIEW_STATUS: Record<CodeReview['verdict'], GradeStatus> = { correct: 'co
 export function gradeQuestion(question: QuizQuestion, userAnswer: string | string[], submission?: CodeSubmission, review?: CodeReview): GradedQuestion {
   if (isVisualOnlyQuestion(question)) {
     return gradeVisual(question, userAnswer)
+  }
+
+  if (isReadingWritingQuestionType(question.type)) {
+    if (!isChoiceQuestion(question)) return gradeLanguageQuestion(question, userAnswer)
+    if (hasLanguageChoiceKey(question)) return gradeExact(question, userAnswer)
+    return { question, userAnswer, expectedAnswer: question.answer, score: 0, status: 'review', detail: '缺少有效的选项答案，请复核' }
   }
 
   if (question.type === 'code') {
@@ -61,7 +69,20 @@ export function isScoreIncluded(result: GradedQuestion): boolean {
   const { question, codeResult } = result
   if (isVisualOnlyQuestion(question)) return false
   if (question.type === 'code') return Boolean(codeResult?.total || result.codeReview)
+  if (isReadingWritingQuestionType(question.type)) return isChoiceQuestion(question) ? hasLanguageChoiceKey(question) : isLanguageObjective(question)
   return Boolean(question.answer.trim())
+}
+
+export function canSelfAssessResult(result: GradedQuestion): boolean {
+  const { question, codeResult } = result
+  if (isReadingWritingQuestionType(question.type)) return !isScoreIncluded(result)
+  return !codeResult && (isVisualOnlyQuestion(question) || question.type === 'code' || question.type === 'short' || !question.answer.trim())
+}
+
+function hasLanguageChoiceKey(question: QuizQuestion): boolean {
+  const labels = new Set(question.options.map((option) => option.label.trim().toUpperCase()))
+  const answer = normalizeAnswer(question.answer)
+  return labels.size >= 2 && /^[A-H]+$/i.test(answer) && [...answer].every((label) => labels.has(label.toUpperCase()))
 }
 
 function gradeVisual(question: QuizQuestion, userAnswer: string | string[]): GradedQuestion {
@@ -76,7 +97,7 @@ function gradeVisual(question: QuizQuestion, userAnswer: string | string[]): Gra
 }
 
 function gradeExact(question: QuizQuestion, userAnswer: string | string[]): GradedQuestion {
-  const normalize = (value: string) => question.type === 'choice'
+  const normalize = (value: string) => isChoiceQuestion(question)
     ? Array.from(new Set(normalizeAnswer(value))).sort().join('')
     : normalizeAnswer(value).replace(/^(true|正确|对|t)$/, '√').replace(/^(false|错误|错|f|x)$/, '×')
   const actual = normalize(answerToText(userAnswer))
