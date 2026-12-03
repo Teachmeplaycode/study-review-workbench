@@ -32,11 +32,11 @@ export async function startAiImport(file: File, mode: ImportMode = 'questions', 
   return job
 }
 
-export async function waitForAiImport(id: string, onProgress: (job: AiImportJob) => void): Promise<ImportedText> {
+export async function waitForAiImport(id: string, onProgress: (job: AiImportJob) => void, signal?: AbortSignal): Promise<ImportedText> {
   while (true) {
     let job: AiImportJob
     try {
-      job = await aiRequest<AiImportJob>(`/imports/${encodeURIComponent(id)}`)
+      job = await aiRequest<AiImportJob>(`/imports/${encodeURIComponent(id)}`, { signal })
     } catch (error) {
       if (error instanceof Error && 'status' in error && error.status === 404) removeLocal(PENDING_IMPORT_KEY)
       throw error

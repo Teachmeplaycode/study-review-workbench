@@ -21,11 +21,12 @@ import type {
 } from '../types'
 import {
   clearStudySets,
-  deleteStudyAssets,
+  deleteStudySet as deleteStoredStudySet,
   listStudyAssets,
   listReviewStats,
   saveAttempt,
   saveStudyAssets,
+  saveImportedStudySet,
   saveStudySet,
   listStudySets,
   recordReviewStats,
@@ -43,7 +44,7 @@ import { canSelfAssessResult, gradeQuestion, gradeQuiz, summarizeScore } from '.
 import { PRACTICE_QUESTION_TYPES } from '../types'
 import { defaultCodeLanguage, runCode } from '../services/judge/codeJudge'
 import { rescanPageWithBrowserOcr } from '../services/importers/browserOcr'
-import { importStudyFile } from '../services/importers/fileImporter'
+import { fetchOcrUpdate, importStudyFile } from '../services/importers/fileImporter'
 import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../services/importers/importedQuestions'
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
@@ -64,13 +65,15 @@ import {
   nextOptionLabel,
 } from './reviewHelpers'
 import * as reviewGetters from './reviewGetters'
-import { createReviewState, type SettingsTab, type Station } from './reviewState'
+import { createReviewState, type FileBatchSettings, type SettingsTab, type Station } from './reviewState'
 import { requestCodeReview } from '../services/judge/codeReview'
 import { writeUiPrefs, type UiPrefs } from '../services/db/uiPrefs'
 
 const PENDING_KNOWLEDGE_SET_KEY = 'review.pending-knowledge-set'
 
 let ocrPollTimer: ReturnType<typeof setTimeout> | null = null
+let ocrPollGeneration = 0
+let fileImportController: AbortController | null = null
 
 export const useReviewStore = defineStore('review', {
   state: createReviewState,
@@ -174,33 +177,118 @@ export const useReviewStore = defineStore('review', {
     },
 
     openStation(station: Station, focusId: string | null = null) {
-      if (!this.currentSet) return
+      if (!this.currentSet && station !== 'library') return
       this.station = station
       this.focusKnowledgeId = focusId
       window.scrollTo?.(0, 0)
     },
 
-    async importFile(file: File) {
-      if (this.importing) return
-      this.importing = true
-      this.error = ''
-      this.browserOcrDraft = null
-      this.browserOcrMessage = ''
+    openLibrary() {
+      this.openStation('library')
+    },
 
+    async importFiles(files: File[]) {
+      if (!files.length || this.importing || this.submitting) return
+      const batchId = createId('import')
+      this.importBatch = files.map((file, index) => ({ id: `${batchId}_${index}`, name: file.name, status: 'queued' }))
+      this.importBatchFiles = Object.fromEntries(files.map((file, index) => [this.importBatch[index].id, file]))
+      this.importBatchSettings = {
+        mode: this.importMode,
+        useAi: this.aiImportEnabled,
+        textOcr: this.textOcrEnabled,
+        material: { ...this.materialOptions, types: [...this.materialOptions.types] },
+      }
+      await this.processFileImports(this.importBatchSettings)
+    },
+
+    async retryFailedImports() {
+      if (this.importing || this.submitting || !this.importBatchSettings) return
+      const failed = this.importBatch.filter((item) => item.status === 'failed' && this.importBatchFiles[item.id])
+      if (!failed.length) return
+      for (const item of failed) {
+        item.status = 'queued'
+        item.error = undefined
+      }
+      await this.processFileImports(this.importBatchSettings)
+    },
+
+    cancelFileImports() {
+      if (!fileImportController) return
+      this.importCancelRequested = true
+      fileImportController.abort()
+    },
+
+    async processFileImports(settings: FileBatchSettings) {
+      const controller = new AbortController()
+      const { signal } = controller
+      fileImportController = controller
+      this.importing = true
+      this.importCancelRequested = false
+      this.error = ''
+      const multiFile = this.importBatch.length > 1
+      let singleResult: StudySet | undefined
       try {
-        let imported: ImportedText
-        if (this.aiImportEnabled) {
-          this.aiJob = await startAiImport(file, this.importMode, this.importMode === 'material' ? this.materialOptions : undefined)
-          imported = await waitForAiImport(this.aiJob.id, (job) => { this.aiJob = job })
-        } else {
-          imported = await importStudyFile(file, { textOcrEnabled: this.textOcrEnabled })
+        for (const item of this.importBatch) {
+          if (item.status !== 'queued') continue
+          if (signal.aborted) {
+            item.status = 'cancelled'
+            delete this.importBatchFiles[item.id]
+            continue
+          }
+          item.status = 'processing'
+          this.aiJob = null
+          try {
+            const file = this.importBatchFiles[item.id]
+            if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
+            let imported: ImportedText
+            if (settings.useAi) {
+              if (!item.jobId) {
+                this.aiJob = await startAiImport(file, settings.mode, settings.mode === 'material' ? settings.material : undefined)
+                item.jobId = this.aiJob.id
+              } else {
+                writeLocal(PENDING_IMPORT_KEY, item.jobId)
+              }
+              signal.throwIfAborted()
+              imported = await waitForAiImport(item.jobId, (job) => { this.aiJob = job }, signal)
+            } else {
+              imported = await importStudyFile(file, { textOcrEnabled: settings.textOcr }, signal)
+              if (multiFile) imported = await this.collectOcrImport(imported, signal)
+            }
+            signal.throwIfAborted()
+            const set = await this.persistImportedFile(imported, item.jobId)
+            item.studySetId = set.id
+            item.status = 'complete'
+            delete this.importBatchFiles[item.id]
+            if (item.jobId && readLocal(PENDING_IMPORT_KEY) === item.jobId) removeLocal(PENDING_IMPORT_KEY)
+            if (!multiFile) singleResult = set
+          } catch (cause) {
+            if (signal.aborted) {
+              item.status = 'cancelled'
+              delete this.importBatchFiles[item.id]
+              if (item.jobId) {
+                await this.cancelAiImport(item.jobId)
+                if (readLocal(PENDING_IMPORT_KEY) === item.jobId) removeLocal(PENDING_IMPORT_KEY)
+              }
+            } else {
+              item.status = 'failed'
+              item.error = cause instanceof Error ? cause.message : '导入失败'
+              if (this.aiJob?.status === 'failed' || this.aiJob?.status === 'cancelled' || (cause instanceof Error && 'status' in cause && cause.status === 404)) {
+                item.jobId = undefined
+              }
+            }
+          }
         }
-        await this.acceptImportedFile(imported)
-        removeLocal(PENDING_IMPORT_KEY)
+        if (singleResult) {
+          this.quizConfig.reviewMode = 'random'
+          await this.loadStudySet(singleResult)
+        }
+        void this.loadSetSummaries()
       } catch (error) {
-        this.error = error instanceof Error ? error.message : '导入失败'
+        this.error = error instanceof Error ? error.message : '打开导入结果失败'
       } finally {
+        fileImportController = null
         this.importing = false
+        this.importCancelRequested = false
       }
     },
 
@@ -211,7 +299,12 @@ export const useReviewStore = defineStore('review', {
       try {
         const imported = await waitForAiImport(id, (job) => { this.aiJob = job })
         if (imported.questionLinks && !imported.questions) await this.applyKnowledgeResult(imported, readLocal(PENDING_KNOWLEDGE_SET_KEY))
-        else await this.acceptImportedFile(imported)
+        else {
+          const set = await this.persistImportedFile(imported, id)
+          this.quizConfig.reviewMode = 'random'
+          await this.loadStudySet(set)
+          void this.loadSetSummaries()
+        }
         removeLocal(PENDING_IMPORT_KEY)
       } catch (error) {
         this.error = error instanceof Error ? error.message : '恢复导入失败'
@@ -220,8 +313,8 @@ export const useReviewStore = defineStore('review', {
       }
     },
 
-    async cancelAiImport() {
-      const id = this.aiJob?.id ?? readLocal(PENDING_IMPORT_KEY)
+    async cancelAiImport(jobId?: string) {
+      const id = jobId ?? this.aiJob?.id ?? readLocal(PENDING_IMPORT_KEY)
       if (!id) return
       try {
         await aiRequest(`/imports/${encodeURIComponent(id)}/cancel`, { method: 'POST' })
@@ -230,14 +323,33 @@ export const useReviewStore = defineStore('review', {
       }
     },
 
-    async acceptImportedFile(imported: ImportedText) {
-      this.stopOcrPolling()
-      const questions = buildQuestionsFromImport(imported)
-      if (!questions.length) throw new Error('没有识别到题目，请检查文件内容或使用 AI 整理')
-      const now = Date.now()
-      const id = createId('set')
+    async collectOcrImport(imported: ImportedText, signal: AbortSignal): Promise<ImportedText> {
+      let ocr = imported.ocr
+      if (!ocr?.jobId || ocr.status !== 'processing') return imported
+      const jobId = ocr.jobId
+      const assets = new Map(ocr.assets.map((asset) => [asset.id, asset]))
+      let text = imported.text
+      while (ocr.status === 'processing') {
+        signal.throwIfAborted()
+        const progress = await fetchOcrUpdate(jobId, ocr.processedPages ?? 0, signal)
+        if (!progress.ocr) throw new Error('OCR 服务未返回页面')
+        for (const asset of progress.ocr.assets) assets.set(asset.id, asset)
+        ocr = { ...progress.ocr, pages: mergeOcrPages(ocr.pages, progress.ocr.pages) }
+        text = progress.text
+        if (ocr.status === 'processing') await new Promise((resolve) => setTimeout(resolve, 650))
+      }
+      if (ocr.status === 'failed') throw new Error(ocr.error || 'OCR 扫描失败')
+      return { ...imported, text, ocr: { ...ocr, assets: [...assets.values()] } }
+    },
 
-      this.currentSet = {
+    async persistImportedFile(imported: ImportedText, jobId?: string): Promise<StudySet> {
+      const id = jobId ? `set_${jobId}` : createId('set')
+      const existing = this.recentSets.find((set) => set.id === id)
+      if (existing) return existing
+      const questions = buildQuestionsFromImport(imported)
+      if (!questions.length && !imported.ocr?.pages.length) throw new Error('没有识别到题目，请检查文件内容或使用 AI 整理')
+      const now = Date.now()
+      const studySet: StudySet = {
         id,
         title: imported.title,
         sourceFile: imported.sourceFile,
@@ -261,41 +373,16 @@ export const useReviewStore = defineStore('review', {
         createdAt: now,
         updatedAt: now,
       }
-      this.reviewStats = []
-      this.knowledgeStats = []
-      this.mistakes = []
-      this.snapshots = []
-      this.roundSummary = null
-      this.quizQuestions = []
-      this.answers = {}
-      this.codeSubmissions = {}
-      this.codeReviews = {}
-      this.codeLanguages = {}
-      this.hintUsage = {}
-      this.results = []
-      this.unlockedIndex = 1
-      clearQuizDraft()
-      this.replaceAssetUrls({})
-
-      if (imported.ocr?.assets.length) {
-        await deleteStudyAssets(id)
-        await saveStudyAssets(importedAssetsToStudyAssets(imported.ocr.assets, id, now))
-        await this.loadAssetUrls(id)
-      }
-
-      await saveStudySet(this.currentSet)
-      this.recentSets = await listStudySets()
-      this.quizConfig.reviewMode = 'random'
-      this.quizConfig.count = Math.min(20, Math.max(1, questions.length))
-      this.unlockTo(1)
-      if (this.currentSet.knowledge) this.openStation('graph')
-      if (imported.ocr?.jobId && imported.ocr.status === 'processing') {
-        this.startOcrPolling(imported.ocr.jobId)
-      }
+      const assets = importedAssetsToStudyAssets(imported.ocr?.assets ?? [], id, now)
+      await saveImportedStudySet(studySet, assets)
+      this.recentSets = [studySet, ...this.recentSets]
+      return studySet
     },
 
     async loadStudySet(studySet: StudySet) {
       this.stopOcrPolling()
+      this.browserOcrDraft = null
+      this.browserOcrMessage = ''
       clearQuizDraft()
       this.quizQuestions = []
       this.results = []
@@ -315,13 +402,50 @@ export const useReviewStore = defineStore('review', {
       if (studySet.knowledge?.length) this.openStation('graph')
       await this.loadAssetUrls(studySet.id)
       this.clampQuizCount()
+      if (this.currentSet?.id === studySet.id && studySet.ocr?.jobId && studySet.ocr.status === 'processing') {
+        this.startOcrPolling(studySet.ocr.jobId)
+      }
     },
 
     async clearRecentSets() {
       clearQuizDraft()
       await clearStudySets()
-      this.stopOcrPolling()
       this.recentSets = []
+      this.setSummaries = {}
+      this.resetActiveStudySet()
+    },
+
+    async renameStudySet(id: string, title: string) {
+      if (this.importing || this.submitting) throw new Error('请等待当前操作结束后再改名')
+      const name = title.trim()
+      if (!name || name.length > 120) throw new Error('题库名称需为 1 至 120 个字符')
+      const set = this.currentSet?.id === id ? this.currentSet : this.recentSets.find((item) => item.id === id)
+      if (!set) throw new Error('题库已不存在')
+      const updatedAt = Date.now()
+      await saveStudySet({ ...set, title: name, updatedAt })
+      if (this.currentSet?.id === id) Object.assign(this.currentSet, { title: name, updatedAt })
+      this.recentSets = await listStudySets()
+    },
+
+    async deleteStudySet(id: string) {
+      if (this.importing || this.submitting) throw new Error('请等待当前操作结束后再删除')
+      const activeOcr = this.currentSet?.id === id ? this.currentSet.ocr : undefined
+      if (activeOcr?.status === 'processing') this.stopOcrPolling()
+      try {
+        await deleteStoredStudySet(id)
+      } catch (cause) {
+        if (this.currentSet?.id === id && activeOcr?.status === 'processing' && activeOcr.jobId) this.startOcrPolling(activeOcr.jobId)
+        throw cause
+      }
+      if (readQuizDraft()?.studySetId === id) clearQuizDraft()
+      if (this.currentSet?.id === id) this.resetActiveStudySet()
+      this.recentSets = this.recentSets.filter((set) => set.id !== id)
+      delete this.setSummaries[id]
+      this.openLibrary()
+    },
+
+    resetActiveStudySet() {
+      this.stopOcrPolling()
       this.currentSet = null
       this.replaceAssetUrls({})
       this.reviewStats = []
@@ -330,6 +454,8 @@ export const useReviewStore = defineStore('review', {
       this.snapshots = []
       this.roundSummary = null
       this.station = null
+      this.focusKnowledgeId = null
+      this.attemptId = ''
       this.hintUsage = {}
       this.quizQuestions = []
       this.answers = {}
@@ -540,11 +666,12 @@ export const useReviewStore = defineStore('review', {
 
     startOcrPolling(jobId: string) {
       this.stopOcrPolling()
+      const generation = ocrPollGeneration
       this.ocrPolling = true
 
       const tick = async () => {
         const done = await this.pollOcrJob(jobId).catch((error: unknown) => {
-          if (this.currentSet?.ocr?.jobId === jobId) {
+          if (generation === ocrPollGeneration && this.currentSet?.ocr?.jobId === jobId) {
             this.currentSet.ocr.status = 'failed'
             this.currentSet.ocr.error = error instanceof Error ? error.message : 'OCR 轮询失败'
             this.touchCurrentSet()
@@ -552,6 +679,7 @@ export const useReviewStore = defineStore('review', {
           return true
         })
 
+        if (generation !== ocrPollGeneration) return
         if (done || this.currentSet?.ocr?.jobId !== jobId) {
           this.ocrPolling = false
           ocrPollTimer = null
@@ -565,6 +693,7 @@ export const useReviewStore = defineStore('review', {
     },
 
     stopOcrPolling() {
+      ocrPollGeneration += 1
       if (ocrPollTimer) {
         clearTimeout(ocrPollTimer)
         ocrPollTimer = null
@@ -575,31 +704,33 @@ export const useReviewStore = defineStore('review', {
     async pollOcrJob(jobId: string): Promise<boolean> {
       if (!this.currentSet?.ocr || this.currentSet.ocr.jobId !== jobId) return true
 
-      const afterPage = this.currentSet.ocr.processedPages ?? 0
-      const response = await fetch(`/api/ocr/jobs/${jobId}?afterPage=${afterPage}`)
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null) as { detail?: string } | null
-        throw new Error(payload?.detail ?? 'OCR 轮询失败')
-      }
-
-      const imported = await response.json() as ImportedText
+      const set = this.currentSet
+      const imported = await fetchOcrUpdate(jobId, set.ocr?.processedPages ?? 0)
+      if (!this.ocrPolling || this.currentSet !== set) return true
       await this.mergeOcrUpdate(imported)
       return imported.ocr?.status !== 'processing'
     },
 
     async mergeOcrUpdate(imported: ImportedText) {
-      if (!this.currentSet?.ocr || !imported.ocr) return
+      const set = this.currentSet
+      const currentOcr = set?.ocr
+      if (!set || !currentOcr || !imported.ocr) return
 
-      const existingPages = this.currentSet.ocr.pages
+      const existingPages = currentOcr.pages
       const newlyRecognizedPages = imported.ocr.pages.filter((page) => {
         if (!page.lines.length) return false
         const existing = existingPages.find((item) => item.pageNumber === page.pageNumber)
         return !existing || existing.lines.length === 0
       })
 
-      this.currentSet.ocr = {
-        ...this.currentSet.ocr,
-        jobId: imported.ocr.jobId ?? this.currentSet.ocr.jobId,
+      if (imported.ocr.assets.length) {
+        await saveStudyAssets(importedAssetsToStudyAssets(imported.ocr.assets, set.id, Date.now()))
+      }
+      if (this.currentSet !== set || !this.ocrPolling) return
+
+      set.ocr = {
+        ...currentOcr,
+        jobId: imported.ocr.jobId ?? currentOcr.jobId,
         status: imported.ocr.status,
         processedPages: imported.ocr.processedPages,
         totalPages: imported.ocr.totalPages,
@@ -607,19 +738,14 @@ export const useReviewStore = defineStore('review', {
         pages: mergeOcrPages(existingPages, imported.ocr.pages),
       }
 
-      if (imported.ocr.assets.length) {
-        await saveStudyAssets(importedAssetsToStudyAssets(imported.ocr.assets, this.currentSet.id, Date.now()))
-        await this.loadAssetUrls(this.currentSet.id)
-      }
-
       if (newlyRecognizedPages.length) {
         const questions = buildQuestionsFromOcrPages(newlyRecognizedPages, 'ocr')
-        this.currentSet.questions.push(...questions)
+        set.questions.push(...questions)
         this.quizConfig.count = Math.min(20, Math.max(1, this.enabledQuestions.length))
       }
 
-      this.touchCurrentSet()
       await this.saveCurrentSet()
+      if (imported.ocr.assets.length && this.currentSet === set) await this.loadAssetUrls(set.id)
     },
 
     async requestBrowserRescan(pageNumber: number) {
@@ -671,6 +797,7 @@ export const useReviewStore = defineStore('review', {
 
     async loadAssetUrls(studySetId: string) {
       const assets = await listStudyAssets(studySetId)
+      if (this.currentSet?.id !== studySetId) return
       const urls = typeof URL.createObjectURL === 'function'
         ? Object.fromEntries(assets.map((asset) => [asset.id, URL.createObjectURL(asset.blob)]))
         : {}

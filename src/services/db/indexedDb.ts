@@ -84,16 +84,50 @@ type ReviewDb = DBSchema & {
 }
 
 let dbPromise: Promise<IDBPDatabase<ReviewDb>> | null = null
+const studySetRecordStores = ['attempts', 'reviewStats', 'assets', 'knowledgeStats', 'mistakes', 'snapshots'] as const
 
 export async function saveStudySet(studySet: StudySet): Promise<void> {
   const db = await getDb()
   await db.put('studySets', cloneForDb(studySet))
 }
 
+export async function saveImportedStudySet(studySet: StudySet, assets: readonly StudyAsset[]): Promise<void> {
+  if (assets.some((asset) => asset.studySetId !== studySet.id)) throw new Error('导入图片所属的题库不一致')
+  const imported = cloneForDb(studySet)
+  const db = await getDb()
+  const tx = db.transaction(['studySets', 'assets'], 'readwrite')
+  try {
+    await Promise.all([
+      tx.done,
+      tx.objectStore('studySets').add(imported),
+      ...assets.map((asset) => tx.objectStore('assets').add(asset)),
+    ])
+  } catch (error) {
+    // A synchronous structured clone error also needs to abandon any queued writes.
+    try { tx.abort() } catch { /* Already aborted or closed. */ }
+    await tx.done.catch(() => {})
+    throw error
+  }
+}
+
 export async function listStudySets(): Promise<StudySet[]> {
   const db = await getDb()
   const sets = await db.getAllFromIndex('studySets', 'updatedAt')
   return sets.map((set) => ({ ...set, questions: set.questions.map(restoreQuestionType) })).sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export async function deleteStudySet(studySetId: string): Promise<void> {
+  const db = await getDb()
+  const tx = db.transaction(['studySets', ...studySetRecordStores], 'readwrite')
+  await Promise.all([
+    tx.done,
+    tx.objectStore('studySets').delete(studySetId),
+    ...studySetRecordStores.map(async (name) => {
+      const store = tx.objectStore(name)
+      const keys = await store.index('studySetId').getAllKeys(studySetId)
+      await Promise.all(keys.map((key) => store.delete(key)))
+    }),
+  ])
 }
 
 export async function saveAttempt(attempt: Attempt): Promise<void> {
@@ -222,17 +256,12 @@ export function createKnowledgeStatId(studySetId: string, knowledgeId: string): 
 
 export async function clearStudySets(): Promise<void> {
   const db = await getDb()
-  const tx = db.transaction(['studySets', 'attempts', 'reviewStats', 'assets', 'knowledgeStats', 'mistakes', 'snapshots'], 'readwrite')
+  const tx = db.transaction(['studySets', ...studySetRecordStores], 'readwrite')
   await Promise.all([
+    tx.done,
     tx.objectStore('studySets').clear(),
-    tx.objectStore('attempts').clear(),
-    tx.objectStore('reviewStats').clear(),
-    tx.objectStore('assets').clear(),
-    tx.objectStore('knowledgeStats').clear(),
-    tx.objectStore('mistakes').clear(),
-    tx.objectStore('snapshots').clear(),
+    ...studySetRecordStores.map((name) => tx.objectStore(name).clear()),
   ])
-  await tx.done
 }
 
 async function getDb(): Promise<IDBPDatabase<ReviewDb>> {

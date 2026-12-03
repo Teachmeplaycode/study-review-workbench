@@ -242,6 +242,15 @@ export type ImportedText = {
   ocr?: ImportedOcr
 }
 
+export type ImportBatchItem = {
+  id: string
+  name: string
+  status: 'queued' | 'processing' | 'complete' | 'failed' | 'cancelled'
+  error?: string
+  studySetId?: string
+  jobId?: string
+}
+
 export type ImportedOcrAsset = {
   id: string
   mimeType: string

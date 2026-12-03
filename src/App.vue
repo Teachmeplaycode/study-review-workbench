@@ -13,6 +13,7 @@ import ResultSlide from './slides/ResultSlide.vue'
 import KnowledgeStation from './stations/KnowledgeStation.vue'
 import ReciteStation from './stations/ReciteStation.vue'
 import MistakeStation from './stations/MistakeStation.vue'
+import LibraryStation from './stations/LibraryStation.vue'
 
 const store = useReviewStore()
 const view = computed(() => store.station ?? (['home', 'bank', 'setup', 'quiz', 'result'][store.slideIndex] ?? 'home'))
@@ -30,11 +31,12 @@ onMounted(() => {
 
   <AppHeader />
 
-  <SlideDeck :active-index="store.station ? 10 + ['graph', 'recite', 'mistakes'].indexOf(store.station) : store.slideIndex">
+  <SlideDeck :active-index="store.station ? 10 + ['graph', 'recite', 'mistakes', 'library'].indexOf(store.station) : store.slideIndex">
     <div class="view" :data-view="view">
       <KnowledgeStation v-if="store.station === 'graph'" />
       <ReciteStation v-else-if="store.station === 'recite'" />
       <MistakeStation v-else-if="store.station === 'mistakes'" />
+      <LibraryStation v-else-if="store.station === 'library'" />
       <ImportSlide v-else-if="store.slideIndex === 0" />
       <PreviewSlide v-else-if="store.slideIndex === 1" />
       <SetupSlide v-else-if="store.slideIndex === 2" />

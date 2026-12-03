@@ -5,7 +5,7 @@ const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 't
 const OCR_EXTENSIONS = new Set(['pdf', ...IMAGE_EXTENSIONS])
 const PPT_EXTENSIONS = new Set(['ppt', 'pptx'])
 
-export async function importStudyFile(file: File, options: ImportOptions = { textOcrEnabled: false }): Promise<ImportedText> {
+export async function importStudyFile(file: File, options: ImportOptions = { textOcrEnabled: false }, signal?: AbortSignal): Promise<ImportedText> {
   const extension = getExtension(file.name)
 
   if (PPT_EXTENSIONS.has(extension)) {
@@ -13,7 +13,7 @@ export async function importStudyFile(file: File, options: ImportOptions = { tex
   }
 
   if (OCR_EXTENSIONS.has(extension)) {
-    return importOcrFile(file)
+    return importOcrFile(file, signal)
   }
 
   if (extension === 'docx') {
@@ -48,13 +48,14 @@ export function isOcrAutoFile(fileName: string): boolean {
   return OCR_EXTENSIONS.has(getExtension(fileName))
 }
 
-async function importOcrFile(file: File): Promise<ImportedText> {
+async function importOcrFile(file: File, signal?: AbortSignal): Promise<ImportedText> {
   const formData = new FormData()
   formData.append('file', file)
 
   const response = await fetch('/api/ocr/import', {
     method: 'POST',
     body: formData,
+    signal,
   })
 
   if (!response.ok) {
@@ -69,6 +70,15 @@ async function importOcrFile(file: File): Promise<ImportedText> {
     sourceFile: payload.sourceFile || file.name,
     text: normalizeText(payload.text),
   }
+}
+
+export async function fetchOcrUpdate(jobId: string, afterPage: number, signal?: AbortSignal): Promise<ImportedText> {
+  const response = await fetch(`/api/ocr/jobs/${encodeURIComponent(jobId)}?afterPage=${afterPage}`, { signal })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { detail?: string } | null
+    throw new Error(payload?.detail || 'OCR 轮询失败')
+  }
+  return response.json() as Promise<ImportedText>
 }
 
 function readTextFile(file: File): Promise<string> {

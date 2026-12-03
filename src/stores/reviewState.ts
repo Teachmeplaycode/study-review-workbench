@@ -3,6 +3,7 @@ import type {
   AiImportJob,
   AiSettings,
   ImportMode,
+  ImportBatchItem,
   KnowledgeStat,
   MasterySnapshot,
   MistakeEntry,
@@ -21,9 +22,17 @@ import type {
 import { readAssistSettings, type AssistSettings, type AssistStatus } from '../services/assist/answerAssist'
 import { readUiPrefs, type UiPrefs } from '../services/db/uiPrefs'
 import { PRACTICE_QUESTION_TYPES } from '../types'
+import type { MaterialOptions } from '../services/importers/aiImporter'
 
-export type Station = 'graph' | 'recite' | 'mistakes'
+export type Station = 'graph' | 'recite' | 'mistakes' | 'library'
 export type SettingsTab = 'api' | 'ollama' | 'usage' | 'judge' | 'interface'
+
+export type FileBatchSettings = {
+  mode: ImportMode
+  useAi: boolean
+  textOcr: boolean
+  material: MaterialOptions
+}
 
 export type ReviewState = {
   slideIndex: number
@@ -50,6 +59,10 @@ export type ReviewState = {
   browserOcrMessage: string
   browserOcrDraft: OcrPage | null
   importing: boolean
+  importBatch: ImportBatchItem[]
+  importBatchFiles: Record<string, File>
+  importBatchSettings: FileBatchSettings | null
+  importCancelRequested: boolean
   aiImportEnabled: boolean
   aiJob: AiImportJob | null
   submitting: boolean
@@ -107,6 +120,10 @@ export function createReviewState(): ReviewState {
     browserOcrMessage: '',
     browserOcrDraft: null,
     importing: false,
+    importBatch: [],
+    importBatchFiles: {},
+    importBatchSettings: null,
+    importCancelRequested: false,
     aiImportEnabled: true,
     aiJob: null,
     submitting: false,

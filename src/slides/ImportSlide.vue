@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
-import { ArrowRight, BrainCircuit, Check, Loader2, Minus, Plus, Swords, Trash2, X } from 'lucide-vue-next'
+import { ArrowRight, BrainCircuit, Check, Loader2, Minus, Plus, Swords, X } from 'lucide-vue-next'
 import FileDrop from '../components/FileDrop.vue'
 import AiImportSettings from '../components/AiImportSettings.vue'
 import MasteryRing from '../components/MasteryRing.vue'
@@ -15,6 +15,15 @@ const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 
 
 const materialMode = computed(() => store.importMode === 'material')
 const job = computed(() => store.aiJob)
+const batch = computed(() => store.importBatch)
+const batchCompleted = computed(() => batch.value.filter((item) => item.status === 'complete').length)
+const batchFailed = computed(() => batch.value.filter((item) => item.status === 'failed').length)
+const batchCancelled = computed(() => batch.value.filter((item) => item.status === 'cancelled').length)
+const batchHandled = computed(() => batchCompleted.value + batchFailed.value + batchCancelled.value)
+const showBatch = computed(() => batch.value.length > 1 || batchFailed.value > 0 || batchCancelled.value > 0)
+const batchStatus = {
+  queued: '排队中', processing: '处理中', complete: '已入库', failed: '导入失败', cancelled: '已取消',
+}
 
 const stages = computed(() => {
   const labels = materialMode.value || job.value?.mode === 'knowledge'
@@ -92,6 +101,28 @@ onMounted(() => {
           <AiImportSettings />
         </div>
 
+        <section v-if="showBatch" class="import-batch" aria-label="批量导入">
+          <div class="import-batch__heading">
+            <div role="status" aria-live="polite">
+              <h2>{{ store.importing ? '正在导入文件' : '文件导入结果' }}</h2>
+              <p class="muted small">{{ batchHandled }} / {{ batch.length }} 个已处理 · {{ batchCompleted }} 个已入库<template v-if="batchFailed"> · {{ batchFailed }} 个失败</template><template v-if="batchCancelled"> · {{ batchCancelled }} 个取消</template></p>
+            </div>
+            <button v-if="store.importing" type="button" class="btn-ghost" :disabled="store.importCancelRequested" @click="store.cancelFileImports()"><X :size="15" /> {{ store.importCancelRequested ? '正在取消…' : '取消导入' }}</button>
+          </div>
+          <progress v-if="store.importing" :value="batchHandled" :max="batch.length" aria-label="批量导入进度" />
+          <ul class="import-batch__list">
+            <li v-for="item in batch" :key="item.id">
+              <span class="import-batch__name" :title="item.name">{{ item.name }}</span>
+              <span class="import-batch__status" :class="`import-batch__status--${item.status}`">{{ batchStatus[item.status] }}</span>
+              <p v-if="item.error" class="import-batch__error">{{ item.error }}</p>
+            </li>
+          </ul>
+          <div v-if="!store.importing && (batchFailed || batchCompleted)" class="import-batch__actions">
+            <button v-if="batchFailed" type="button" class="btn-outline" @click="store.retryFailedImports()">重试失败文件</button>
+            <button v-if="batchCompleted" type="button" class="btn-dark" @click="store.openLibrary()">查看题库 <ArrowRight :size="15" /></button>
+          </div>
+        </section>
+
         <div v-if="job && store.importing" class="job" role="status" aria-live="polite">
           <ol class="job-stages">
             <li v-for="stage in stages" :key="stage.label" :class="stage.state">
@@ -109,9 +140,9 @@ onMounted(() => {
           </div>
           <progress v-if="job.totalBatches" :value="job.completedBatches" :max="job.totalBatches" aria-label="处理进度" />
           <progress v-else aria-label="处理进度" />
-          <button type="button" class="btn-ghost" @click="store.cancelAiImport"><X :size="15" /> 取消</button>
+          <button v-if="!showBatch" type="button" class="btn-ghost" :disabled="store.importCancelRequested" @click="batch.length ? store.cancelFileImports() : store.cancelAiImport()"><X :size="15" /> {{ store.importCancelRequested ? '正在取消…' : '取消' }}</button>
         </div>
-        <FileDrop v-else :busy="store.importing" :mode="store.importMode" @file="store.importFile" />
+        <FileDrop v-else-if="!store.importing || !showBatch" :busy="store.importing" :mode="store.importMode" @files="store.importFiles" />
 
         <div v-if="materialMode && !store.importing" class="composer-options">
           <div class="stepper" role="group" aria-label="每个知识点出题数">
@@ -137,7 +168,7 @@ onMounted(() => {
       <template v-if="recent.length">
         <header class="side-head">
           <h2>继续学习</h2>
-          <button type="button" class="btn-ghost danger" title="删除全部资料和记录" @click="store.clearRecentSets"><Trash2 :size="14" /> 清空</button>
+          <button type="button" class="btn-ghost" @click="store.openLibrary()">全部题库 <ArrowRight :size="15" /></button>
         </header>
         <ul class="set-list">
           <li v-for="set in recent" :key="set.id" class="set-card card" :class="{ current: store.currentSet?.id === set.id }">
@@ -189,3 +220,88 @@ onMounted(() => {
     </aside>
   </section>
 </template>
+
+<style scoped>
+.import-batch {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.import-batch__heading,
+.import-batch__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.import-batch__heading h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.import-batch__heading p {
+  margin: 4px 0 0;
+}
+
+.import-batch progress {
+  width: 100%;
+  height: 7px;
+  accent-color: var(--blue);
+}
+
+.import-batch__list {
+  display: grid;
+  gap: 1px;
+  max-height: 200px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.import-batch__list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.import-batch__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-batch__status {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.import-batch__status--processing {
+  color: var(--blue);
+}
+
+.import-batch__status--failed,
+.import-batch__error {
+  color: var(--bad, #bc2424);
+}
+
+.import-batch__error {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.import-batch__actions {
+  justify-content: flex-end;
+}
+</style>

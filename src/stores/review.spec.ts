@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OcrPage, StudySet } from '../types'
-import { recordReviewStats } from '../services/db/indexedDb'
+import { recordReviewStats, saveImportedStudySet } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
 import { requestCodeReview } from '../services/judge/codeReview'
@@ -22,6 +22,8 @@ vi.mock('../services/db/indexedDb', () => ({
   saveAttempt: vi.fn(() => Promise.resolve()),
   saveStudyAssets: vi.fn(() => Promise.resolve()),
   saveStudySet: vi.fn(() => Promise.resolve()),
+  saveImportedStudySet: vi.fn(() => Promise.resolve()),
+  deleteStudySet: vi.fn(() => Promise.resolve()),
   listKnowledgeStats: vi.fn(() => Promise.resolve([])),
   saveKnowledgeStat: vi.fn(() => Promise.resolve()),
   createKnowledgeStatId: (setId: string, knowledgeId: string) => `${setId}::${knowledgeId}`,
@@ -65,6 +67,36 @@ describe('review store recent study sets', () => {
     expect(store.currentSet).toBeNull()
     expect(store.slideIndex).toBe(0)
     expect(store.unlockedIndex).toBe(0)
+  })
+
+  it('keeps successful files as separate saved banks when another file fails', async () => {
+    const store = useReviewStore()
+    const current = makeStudySet()
+    store.currentSet = current
+    store.aiImportEnabled = false
+    const source = '一、判断题\n1. 进程拥有独立的地址空间。\n参考答案：√'
+
+    await store.importFiles([
+      new File([source], '操作系统.txt'),
+      new File(['unsupported'], '其他.zip'),
+      new File([source], '补充练习.md'),
+    ])
+
+    expect(store.importBatch.map((item) => item.status)).toEqual(['complete', 'failed', 'complete'])
+    expect(store.recentSets.map((set) => set.sourceFile)).toEqual(['补充练习.md', '操作系统.txt'])
+    expect(store.currentSet?.id).toBe(current.id)
+    expect(saveImportedStudySet).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancels the active and remaining files without saving incomplete banks', async () => {
+    const store = useReviewStore()
+    store.aiImportEnabled = false
+    const running = store.importFiles([new File(['First prompt'], 'first.txt'), new File(['Second prompt'], 'second.txt')])
+    store.cancelFileImports()
+    await running
+
+    expect(store.importBatch.map((item) => item.status)).toEqual(['cancelled', 'cancelled'])
+    expect(saveImportedStudySet).not.toHaveBeenCalled()
   })
 
   it('records question review stats after submit', async () => {

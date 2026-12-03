@@ -13,10 +13,13 @@ type Tab = { id: string; label: string; enabled: boolean; active: boolean; badge
 const tabs = computed<Tab[]>(() => {
   const set = store.currentSet
   const flow = !store.station
+  const library: Tab = { id: 'library', label: '题库', enabled: true, active: store.station === 'library', go: () => store.openLibrary() }
+  if (!set) return [library]
   return [
+    library,
     { id: 'graph', label: '图谱', enabled: store.hasKnowledge, active: store.station === 'graph', go: () => store.openStation('graph') },
     { id: 'recite', label: '背诵', enabled: store.hasKnowledge, active: store.station === 'recite', badge: store.hasKnowledge ? store.graphMetrics.due : 0, go: () => store.openStation('recite') },
-    { id: 'bank', label: '题库', enabled: Boolean(set), active: flow && store.slideIndex === 1, go: () => store.goTo(1) },
+    { id: 'bank', label: '核对题目', enabled: true, active: flow && store.slideIndex === 1, go: () => store.goTo(1) },
     { id: 'practice', label: '练习', enabled: Boolean(set?.questions.length), active: flow && (store.slideIndex === 2 || store.slideIndex === 3), go: () => store.openPractice() },
     { id: 'result', label: '复盘', enabled: store.results.length > 0, active: flow && store.slideIndex === 4, go: () => store.goTo(4) },
     { id: 'mistakes', label: '错题本', enabled: Boolean(set), active: store.station === 'mistakes', badge: store.mistakes.filter((entry) => !entry.resolved).length, go: () => store.openStation('mistakes') },
@@ -49,25 +52,22 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
       <span>Recall</span>
     </button>
 
-    <template v-if="store.currentSet">
-      <button type="button" class="set-switch" title="切换资料" @click="store.goTo(0)">
-        <span>{{ store.currentSet.title }}</span>
-        <ChevronDown :size="14" aria-hidden="true" />
+    <button v-if="store.currentSet" type="button" class="set-switch" title="切换题库" @click="store.openLibrary()">
+      <span>{{ store.currentSet.title }}</span>
+      <ChevronDown :size="14" aria-hidden="true" />
+    </button>
+    <nav class="app-tabs" aria-label="工作区">
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        type="button"
+        :disabled="!tab.enabled"
+        :aria-current="tab.active ? 'page' : undefined"
+        @click="tab.go()"
+      >
+        {{ tab.label }}<span v-if="tab.badge" class="badge">{{ tab.badge }}</span>
       </button>
-      <nav class="app-tabs" aria-label="当前资料">
-        <button
-          v-for="tab in tabs"
-          :key="tab.id"
-          type="button"
-          :disabled="!tab.enabled"
-          :aria-current="tab.active ? 'page' : undefined"
-          @click="tab.go()"
-        >
-          {{ tab.label }}<span v-if="tab.badge" class="badge">{{ tab.badge }}</span>
-        </button>
-      </nav>
-    </template>
-    <span v-else class="header-spacer" />
+    </nav>
 
     <button type="button" class="icon-btn icon-btn--flat" aria-label="设置" title="模型与 API 设置" @click="store.openSettings()"><Settings2 :size="18" /></button>
     <div ref="assistRoot" class="assist-pill-wrap">
