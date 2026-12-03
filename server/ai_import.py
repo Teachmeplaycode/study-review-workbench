@@ -74,6 +74,10 @@ sourceLabel 保留原题型和题号，例如“填空题 2”。题干中不得
 """
 
 
+class ModelOutputError(ValueError):
+    """The provider responded, but its generated content could not be used."""
+
+
 class AiSettingsInput(BaseModel):
     """Partial update: fields left as None keep their saved value."""
     provider: Optional[str] = None
@@ -360,13 +364,17 @@ class AiImportService:
             points = await study_agent.extract_knowledge(chat, [parts], progress, paged=True)
         await study_agent.link_knowledge(chat, points, progress)
         progress(completedBatches=0, totalBatches=(len(points) + 5) // 6)
-        questions = await study_agent.generate_questions(chat, points, int(options.get("perPoint", 2)),
-                                                         list(options.get("types") or []), progress)
+        questions, warnings = await study_agent.generate_questions(
+            chat, points, int(options.get("perPoint", 2)), list(options.get("types") or []), progress,
+        )
         result = {"title": Path(filename).stem, "sourceFile": filename, "text": "", "questions": questions,
                   "knowledge": [study_agent.public_point(p) for p in points]}
-        if settings["localTypeReview"]:
+        if warnings:
+            result["importWarnings"] = warnings
+        if questions and settings["localTypeReview"]:
             result["typeReview"] = await self.review_types(job, questions)
-        job.update(status="complete", stage="知识点与题目已生成", questionCount=len(questions), knowledgeCount=len(points), result=result)
+        stage = "知识点与题目已生成" if questions else "知识点已生成"
+        job.update(status="complete", stage=stage, questionCount=len(questions), knowledgeCount=len(points), result=result)
         return remote_file
 
     async def generate(self, client, settings, parts, instruction):
@@ -396,7 +404,7 @@ async def chat_json(client, settings, system, parts, instruction, parse):
             response.raise_for_status()
             payload = response.json()
             if payload.get("done_reason") == "length":
-                raise ValueError("本地模型输出被截断，请拆分资料后重试，当前结果未导入")
+                raise ModelOutputError("本地模型输出被截断，请拆分资料后重试，当前结果未导入")
             raw = payload.get("message", {}).get("content", "")
         else:
             body = deepseek_options({"model": settings["model"], "messages": messages, "response_format": {"type": "json_object"},
@@ -405,13 +413,13 @@ async def chat_json(client, settings, system, parts, instruction, parse):
             payload = read_response(response)
             choice = (payload.get("choices") or [{}])[0]
             if choice.get("finish_reason") == "length":
-                raise ValueError("模型输出被截断，请拆分文件后重试，当前结果未导入")
+                raise ModelOutputError("模型输出被截断，请拆分文件后重试，当前结果未导入")
             raw = choice.get("message", {}).get("content", "")
         try:
             return parse(raw)
         except (ValueError, TypeError, KeyError, AttributeError) as error:
             if attempt:
-                raise ValueError(f"模型返回的格式无效，当前结果未导入。{error}") from error
+                raise ModelOutputError(f"模型返回的格式无效，当前结果未导入。{error}") from error
             messages.extend([{"role": "assistant", "content": raw}, {"role": "user", "content": f"JSON 验证失败：{error}。请重发本批全部完整内容，严格遵循字段格式。"}])
 
 
@@ -480,7 +488,7 @@ def normalize_batch(raw, generated=False):
         options = item.get("options") or []
         incomplete_options = False
         if not isinstance(options, list) or any(not isinstance(o, dict) or not isinstance(o.get("label"), str) or not isinstance(o.get("text"), str) or not o["text"].strip() for o in options):
-            if not language_choice:
+            if generated or not language_choice:
                 raise ValueError(f"第 {index + 1} 题选项格式无效")
             options = []
             incomplete_options = True
@@ -488,7 +496,7 @@ def normalize_batch(raw, generated=False):
         if kind == "choice" or (language_choice and options):
             labels = [o["label"] for o in options]
             if len(labels) < 2 or len(set(labels)) != len(labels) or any(not re.fullmatch(r"[A-H]", label) for label in labels):
-                if not language_choice:
+                if generated or not language_choice:
                     raise ValueError(f"第 {index + 1} 题选择项不完整或重复")
                 options = []
                 incomplete_options = True
@@ -496,9 +504,9 @@ def normalize_batch(raw, generated=False):
                 answer = ""
             if options:
                 key = re.sub(r"[\s、,，]", "", answer.upper())
-                if not key or (re.fullmatch(r"[A-H]+", key) and set(key) <= set(labels)):
+                if (not key and not generated) or (re.fullmatch(r"[A-H]+", key) and set(key) <= set(labels)):
                     answer = key
-                elif not language_choice:
+                elif generated or not language_choice:
                     raise ValueError(f"第 {index + 1} 题答案与选项不匹配")
         if kind == "true_false" and answer not in {"√", "×", ""}:
             raise ValueError("判断题答案必须为 √ 或 ×")

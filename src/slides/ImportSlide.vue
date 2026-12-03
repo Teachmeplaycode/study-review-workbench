@@ -3,6 +3,7 @@ import { computed, onMounted } from 'vue'
 import { ArrowRight, BrainCircuit, Check, Loader2, Minus, Plus, Swords, X } from 'lucide-vue-next'
 import FileDrop from '../components/FileDrop.vue'
 import AiImportSettings from '../components/AiImportSettings.vue'
+import ImportNotices from '../components/ImportNotices.vue'
 import MasteryRing from '../components/MasteryRing.vue'
 import QuestionTypePicker from '../components/QuestionTypePicker.vue'
 import { useReviewStore } from '../stores/review'
@@ -20,7 +21,8 @@ const batchCompleted = computed(() => batch.value.filter((item) => item.status =
 const batchFailed = computed(() => batch.value.filter((item) => item.status === 'failed').length)
 const batchCancelled = computed(() => batch.value.filter((item) => item.status === 'cancelled').length)
 const batchHandled = computed(() => batchCompleted.value + batchFailed.value + batchCancelled.value)
-const showBatch = computed(() => batch.value.length > 1 || batchFailed.value > 0 || batchCancelled.value > 0)
+const showBatch = computed(() => batch.value.length > 1 || batchFailed.value > 0 || batchCancelled.value > 0
+  || batch.value.some((item) => item.importWarnings?.length))
 const batchStatus = {
   queued: '排队中', processing: '处理中', complete: '已入库', failed: '导入失败', cancelled: '已取消',
 }
@@ -115,6 +117,7 @@ onMounted(() => {
               <span class="import-batch__name" :title="item.name">{{ item.name }}</span>
               <span class="import-batch__status" :class="`import-batch__status--${item.status}`">{{ batchStatus[item.status] }}</span>
               <p v-if="item.error" class="import-batch__error">{{ item.error }}</p>
+              <ImportNotices class="import-batch__notice" :warnings="item.importWarnings" />
             </li>
           </ul>
           <div v-if="!store.importing && (batchFailed || batchCompleted)" class="import-batch__actions">
@@ -265,7 +268,7 @@ onMounted(() => {
   list-style: none;
 }
 
-.import-batch__list li {
+.import-batch__list > li {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 8px;
@@ -292,6 +295,10 @@ onMounted(() => {
 .import-batch__status--failed,
 .import-batch__error {
   color: var(--bad, #bc2424);
+}
+
+.import-batch__notice {
+  grid-column: 1 / -1;
 }
 
 .import-batch__error {

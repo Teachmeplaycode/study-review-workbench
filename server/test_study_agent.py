@@ -102,10 +102,76 @@ def test_material_generation_accepts_vocabulary_with_original_knowledge_links():
              'blankAnswers': [['discover']], 'knowledgeIds': ['k1']},
         ], 'hasMore': False}))
 
-    result, = asyncio.run(generate_questions(chat, [point], 1, ['vocabulary'], lambda **_: None))
+    questions, warnings = asyncio.run(generate_questions(chat, [point], 1, ['vocabulary'], lambda **_: None))
+    result, = questions
+    assert warnings == []
     assert result['answerSource'] == 'ai'
     assert result['blankAnswers'] == [['discover']]
     assert result['knowledgeIds'] == ['vocab_point']
+
+
+def test_material_import_preserves_selected_questions_when_other_rows_are_invalid(tmp_path):
+    async def run():
+        def handler(request):
+            payload = json.loads(request.content)
+            system = payload['messages'][0]['content']
+            item = {'stem': 'Translate: I agree.', 'answer': '我同意。', 'knowledgeIds': ['k1']}
+            if system == QUESTION_PROMPT:
+                reading = {'type': 'reading', 'stem': 'Tim goes by bus. How does Tim go?',
+                           'options': ['A. By bus', 'B. By train'], 'knowledgeIds': ['k1']}
+                content = {'questions': [
+                    {**item, 'type': 'translation'},
+                    {**item, 'type': 'short'},
+                    {**item, 'type': 'listening'},
+                    {**item, 'type': 'translation', 'knowledgeIds': ['missing']},
+                    {**item, 'type': 'translation', 'stem': ''},
+                    {**reading, 'answer': 'D'},
+                    {**reading, 'answer': 'A'},
+                ], 'hasMore': False}
+            else:
+                content = reply(system, '')
+            return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
+
+        service = AiImportService(tmp_path / 'ai.sqlite', transport=httpx.MockTransport(handler))
+        service.save_settings(AiSettingsInput(apiKey='mock-test-key'))
+        job = await service.create_job('答题技巧.txt', 'Translate words in context.', 'material',
+                                       {'types': ['translation', 'reading']})
+        await service.tasks[job['id']]
+        done = service.get_job(job['id'])
+        assert done['status'] == 'complete', done['error']
+        result = done['result']
+        assert [q['type'] for q in result['questions']] == ['translation', 'reading']
+        assert len(result['knowledge']) == 3
+        assert '跳过 5 道' in result['importWarnings'][0]
+    asyncio.run(run())
+
+
+def test_material_import_saves_notes_when_no_selected_questions_survive_repair(tmp_path):
+    async def run():
+        question_requests = 0
+
+        def handler(request):
+            nonlocal question_requests
+            payload = json.loads(request.content)
+            system = payload['messages'][0]['content']
+            if system == QUESTION_PROMPT:
+                question_requests += 1
+                content = {'questions': [{'type': 'listening', 'stem': '听录音选出答案。', 'answer': 'B', 'knowledgeIds': ['k1']}], 'hasMore': False}
+            else:
+                content = reply(system, '')
+            return httpx.Response(200, json={'choices': [{'message': {'content': json.dumps(content)}}]})
+
+        service = AiImportService(tmp_path / 'ai.sqlite', transport=httpx.MockTransport(handler))
+        service.save_settings(AiSettingsInput(apiKey='mock-test-key'))
+        job = await service.create_job('听力技巧.txt', '听前预读选项。', 'material', {'types': ['writing']})
+        await service.tasks[job['id']]
+        done = service.get_job(job['id'])
+        assert done['status'] == 'complete', done['error']
+        assert question_requests == 2
+        assert done['result']['questions'] == []
+        assert len(done['result']['knowledge']) == 3
+        assert '已保留知识点' in done['result']['importWarnings'][0]
+    asyncio.run(run())
 
 
 def test_local_generator_needs_no_api_key_and_calls_ollama(tmp_path):

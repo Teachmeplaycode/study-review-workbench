@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { BrainCircuit, ChevronDown, ExternalLink, Globe, Loader2, Swords, X } from 'lucide-vue-next'
 import KnowledgeGraph from '../components/KnowledgeGraph.vue'
+import ImportNotices from '../components/ImportNotices.vue'
 import LineChart from '../components/LineChart.vue'
 import { dayLabel, memoryCurve } from '../services/knowledge/memoryCurve'
 import { useReviewStore } from '../stores/review'
@@ -107,6 +108,11 @@ function select(id: string | null) {
       <div class="level-bar" role="img" :aria-label="levels.map((level) => `${MASTERY_LABELS[level]} ${metrics.levels[level]}`).join('，')">
         <i v-for="level in levels" :key="level" :class="`level-${level}`" :style="{ flexGrow: metrics.levels[level] }" />
       </div>
+
+      <ImportNotices
+        :warnings="store.currentSet?.importWarnings"
+        :label="store.currentSet?.questions.length ? `已保存 ${store.currentSet.questions.length} 道题 · 查看出题提示` : '已保存知识点 · 查看出题提示'"
+      />
 
       <template v-if="statsOpen">
         <dl class="metric-row">

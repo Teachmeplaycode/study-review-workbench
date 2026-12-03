@@ -257,6 +257,7 @@ export const useReviewStore = defineStore('review', {
             signal.throwIfAborted()
             const set = await this.persistImportedFile(imported, item.jobId)
             item.studySetId = set.id
+            item.importWarnings = set.importWarnings
             item.status = 'complete'
             delete this.importBatchFiles[item.id]
             if (item.jobId && readLocal(PENDING_IMPORT_KEY) === item.jobId) removeLocal(PENDING_IMPORT_KEY)
@@ -347,16 +348,18 @@ export const useReviewStore = defineStore('review', {
       const existing = this.recentSets.find((set) => set.id === id)
       if (existing) return existing
       const questions = buildQuestionsFromImport(imported)
-      if (!questions.length && !imported.ocr?.pages.length) throw new Error('没有识别到题目，请检查文件内容或使用 AI 整理')
+      const knowledge = imported.knowledge?.length ? imported.knowledge : undefined
+      if (!questions.length && !knowledge && !imported.ocr?.pages.length) throw new Error('没有识别到题目，请检查文件内容或使用 AI 整理')
       const now = Date.now()
       const studySet: StudySet = {
         id,
         title: imported.title,
         sourceFile: imported.sourceFile,
         questions,
-        knowledge: imported.knowledge?.length ? imported.knowledge : undefined,
-        origin: imported.knowledge?.length ? 'material' : 'questions',
+        knowledge,
+        origin: knowledge ? 'material' : 'questions',
         typeReview: imported.typeReview,
+        importWarnings: imported.importWarnings?.length ? imported.importWarnings : undefined,
         ocr: imported.ocr
           ? {
             enabled: true,

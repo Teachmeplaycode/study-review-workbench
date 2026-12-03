@@ -106,6 +106,7 @@ export type StudySet = {
   knowledge?: KnowledgePoint[]
   origin?: ImportMode
   typeReview?: QuestionTypeReview
+  importWarnings?: string[]
   ocr?: {
     enabled: boolean
     mode: OcrImportMode
@@ -239,6 +240,7 @@ export type ImportedText = {
   knowledge?: KnowledgePoint[]
   questionLinks?: Record<string, string[]>
   typeReview?: QuestionTypeReview
+  importWarnings?: string[]
   ocr?: ImportedOcr
 }
 
@@ -247,6 +249,7 @@ export type ImportBatchItem = {
   name: string
   status: 'queued' | 'processing' | 'complete' | 'failed' | 'cancelled'
   error?: string
+  importWarnings?: string[]
   studySetId?: string
   jobId?: string
 }

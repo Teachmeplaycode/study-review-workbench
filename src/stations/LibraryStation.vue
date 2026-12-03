@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { BookOpen, BrainCircuit, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
+import ImportNotices from '../components/ImportNotices.vue'
 import { QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
 import { useReviewStore } from '../stores/review'
 import { QUESTION_TYPES, type QuestionType, type StudySet } from '../types'
 
-type OpenTarget = 'preview' | 'practice' | 'recite'
+type OpenTarget = 'preview' | 'practice' | 'recite' | 'graph'
 type EditAction = 'rename' | 'delete'
 
 const store = useReviewStore()
@@ -71,7 +72,7 @@ async function openBank(set: StudySet, target: OpenTarget) {
   try {
     if (store.currentSet?.id !== set.id) await store.loadStudySet(set)
     if (target === 'practice') store.openPractice()
-    else if (target === 'recite') store.openStation('recite')
+    else if (target === 'recite' || target === 'graph') store.openStation(target)
     else store.goTo(1)
   } catch (error) {
     openError.value = error instanceof Error ? error.message : '无法打开题库，请重试'
@@ -174,6 +175,7 @@ async function submitEdit() {
 
           <div class="library-bank__details small">
             <span>{{ set.questions.length }} 道题<template v-if="enabled !== set.questions.length"> · {{ enabled }} 道可练</template></span>
+            <span v-if="set.knowledge?.length">{{ set.knowledge.length }} 个知识点</span>
             <time class="muted" :datetime="new Date(set.updatedAt).toISOString()">更新于 {{ dateFormatter.format(set.updatedAt) }}</time>
           </div>
           <div v-if="tags.length" class="library-bank__tags">
@@ -181,10 +183,13 @@ async function submitEdit() {
             <span v-if="tags.length > 3" class="muted small">等 {{ tags.length }} 类</span>
           </div>
 
+          <ImportNotices :warnings="set.importWarnings" />
+
           <div class="library-bank__actions">
-            <button type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">查看题目</button>
+            <button v-if="set.questions.length || set.ocr?.pages.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'preview')">查看题目</button>
+            <button v-else-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'graph')">打开图谱</button>
             <button v-if="set.knowledge?.length" type="button" class="btn-ghost" :disabled="locked" @click="openBank(set, 'recite')"><BrainCircuit :size="15" aria-hidden="true" /> 背诵</button>
-            <button type="button" class="btn-ghost" :disabled="locked || !enabled" @click="openBank(set, 'practice')"><Swords :size="15" aria-hidden="true" /> 练习</button>
+            <button v-if="set.questions.length" type="button" class="btn-ghost" :disabled="locked || !enabled" @click="openBank(set, 'practice')"><Swords :size="15" aria-hidden="true" /> 练习</button>
             <span class="library-bank__spacer" aria-hidden="true" />
             <button type="button" class="icon-btn icon-btn--flat" aria-label="重命名" title="重命名" :disabled="locked" @click="openEdit('rename', set, $event)"><SquarePen :size="16" aria-hidden="true" /></button>
             <button type="button" class="icon-btn icon-btn--flat library-bank__delete" aria-label="删除题库" title="删除题库" :disabled="locked" @click="openEdit('delete', set, $event)"><Trash2 :size="16" aria-hidden="true" /></button>
