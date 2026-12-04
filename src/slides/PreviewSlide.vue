@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ArrowRight, Loader2, Network, Save, SlidersHorizontal } from 'lucide-vue-next'
 import OcrPageInspector from '../components/OcrPageInspector.vue'
 import QuestionEditor from '../components/QuestionEditor.vue'
+import { needsReadingPassage } from '../services/questions/questionTypes'
 import { useReviewStore } from '../stores/review'
 import type { OcrBox, ParsedQuestion, QuestionType } from '../types'
 
@@ -17,8 +18,11 @@ const previewFilter = ref<PreviewFilter>('current')
 const missingOnly = ref(false)
 
 const questions = computed(() => store.currentSet?.questions ?? [])
+const missingPassageIds = computed(() => new Set(
+  questions.value.filter((question) => needsReadingPassage(question, store.currentSet?.origin)).map((question) => question.id),
+))
 const pendingReview = computed(() => questions.value.filter((question) =>
-  !question.ignored && (question.suggestedType || question.ocrReviewState === 'needs_review'),
+  !question.ignored && (question.suggestedType || question.ocrReviewState === 'needs_review' || missingPassageIds.value.has(question.id)),
 ))
 const typeReviewText = computed(() => {
   const review = store.currentSet?.typeReview
@@ -232,6 +236,7 @@ function updateMissingAnswerType(event: Event) {
             :index="questionIndex(question)"
             :selected="selectedQuestionId === question.id"
             :asset-url="question.visual ? store.assetUrls[question.visual.assetId] : undefined"
+            :passage-missing="missingPassageIds.has(question.id)"
             :can-merge-next="questionIndex(question) < questions.length - 1"
             @patch="store.updateQuestion"
             @option="store.updateOption"

@@ -2,12 +2,14 @@ import type { GradedQuestion, KnowledgeMastery, KnowledgePoint, ParsedQuestion }
 import { computeMastery, graphMetrics as computeGraphMetrics, recitationQueue as computeRecitationQueue, type GraphMetrics } from '../services/knowledge/mastery'
 import { summarizeScore } from '../services/grading/grader'
 import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { isPracticeQuestion } from '../services/questions/questionTypes'
 import { countReviewQueue, filterQuestionPool } from '../services/quiz/session'
 import { hasAnswer } from './reviewHelpers'
 import type { ReviewState } from './reviewState'
 
 export function enabledQuestions(state: ReviewState): ParsedQuestion[] {
-  return state.currentSet?.questions.filter((question) => question.enabled && !question.ignored) ?? []
+  const set = state.currentSet
+  return set?.questions.filter((question) => isPracticeQuestion(question, set.origin)) ?? []
 }
 
 export function totalAvailable(state: ReviewState): number {
@@ -15,11 +17,11 @@ export function totalAvailable(state: ReviewState): number {
 }
 
 export function reviewQueueCount(state: ReviewState): number {
-  return countReviewQueue(state.currentSet?.questions ?? [], state.reviewStats)
+  return countReviewQueue(enabledQuestions(state), state.reviewStats)
 }
 
 export function availableQuizQuestions(state: ReviewState): ParsedQuestion[] {
-  return filterQuestionPool(state.currentSet?.questions ?? [], state.quizConfig, state.reviewStats)
+  return filterQuestionPool(enabledQuestions(state), state.quizConfig, state.reviewStats)
 }
 
 export function answeredCount(state: ReviewState): number {

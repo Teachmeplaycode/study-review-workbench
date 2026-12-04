@@ -6,6 +6,7 @@ import { languageAnswerGroups } from '../services/grading/language'
 import { splitExpectedAnswer } from '../services/grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import ReadingPassage from './ReadingPassage.vue'
 import AnswerAssist from './AnswerAssist.vue'
 import { useReviewStore } from '../stores/review'
 
@@ -103,7 +104,8 @@ function blankIndex(part: string): number {
       </span>
     </header>
 
-    <h2 v-if="!inlinePassage">{{ question.stem }}</h2>
+    <ReadingPassage v-if="question.type === 'reading' && question.passage?.trim()" :passage="question.passage" />
+    <h2 v-if="!inlinePassage" :class="{ 'reading-stem': question.type === 'reading' }">{{ question.stem }}</h2>
     <div v-else class="cloze-answer cloze-passage">
       <p>
         <template v-for="(part, index) in passageParts" :key="index">
@@ -207,5 +209,10 @@ function blankIndex(part: string): number {
 <style scoped>
 .cloze-passage p {
   white-space: pre-wrap;
+}
+
+.reading-stem {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 </style>

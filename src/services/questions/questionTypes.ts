@@ -1,7 +1,36 @@
-import { READING_WRITING_QUESTION_TYPES, type ParsedQuestion, type QuestionType, type ReadingWritingQuestionType } from '../../types'
+import { READING_WRITING_QUESTION_TYPES, type ImportMode, type ParsedQuestion, type QuestionType, type ReadingWritingQuestionType } from '../../types'
+import { isVisualOnlyQuestion } from './visualQuestion'
 
 export function isReadingWritingQuestionType(type: string | undefined): type is ReadingWritingQuestionType {
   return READING_WRITING_QUESTION_TYPES.some((candidate) => candidate === type)
+}
+
+export function needsReadingPassage(question: ParsedQuestion, origin?: ImportMode): boolean {
+  if (origin !== 'material' || question.type !== 'reading' || isVisualOnlyQuestion(question)) return false
+
+  const passage = question.passage?.trim()
+  const segments = (passage || question.stem).trim().split(/\n+|(?<=[.!?。！？])\s+/).map((segment) => segment.trim()).filter(Boolean)
+  // The last segment of a legacy stem is the prompt. Only prose before it counts.
+  const candidates = passage ? segments : segments.slice(0, -1)
+  const minimumWords = passage ? 35 : 50
+  let words = 0
+  let sentences = 0
+  for (const segment of candidates) {
+    if (/[?？:：]$/.test(segment) || /\p{Script=Han}/u.test(segment)
+      || /^(?:\d+[.)]\s*)?(?:read|choose|select|identify|(?:according to|based on) the (?:passage|text|article))\b/i.test(segment)) {
+      words = 0
+      sentences = 0
+      continue
+    }
+    words += segment.match(/\b[A-Za-z]+(?:['’][A-Za-z]+)*\b/g)?.length ?? 0
+    if (/[.!]["'”’)]*$/.test(segment)) sentences++
+    if (words >= minimumWords && sentences >= 2) return false
+  }
+  return true
+}
+
+export function isPracticeQuestion(question: ParsedQuestion, origin?: ImportMode): boolean {
+  return question.enabled && !question.ignored && !needsReadingPassage(question, origin)
 }
 
 // Keep banks and in-progress rounds created with the early grouped type usable.

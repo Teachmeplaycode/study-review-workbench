@@ -150,6 +150,43 @@ describe('review store recent study sets', () => {
     expect(store.availableQuizQuestions.map((question) => question.id)).toEqual(['q_3', 'q_4'])
   })
 
+  it('keeps old material questions editable while excluding reading prompts without a passage', () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const invalid = { ...set.questions[0], id: 'invalid', type: 'reading' as const, stem: '下列哪项是机器学习的应用？', knowledgeIds: ['k1'] }
+    const passage = 'The research team shared its findings with the local council after an extensive survey of neighborhood parks. The council used the findings to plan new walking paths and improve access for people with limited mobility. Residents later reviewed the proposals and suggested changes near schools, bus stops, and several busy intersections.'
+    set.origin = 'material'
+    set.questions = [
+      invalid,
+      { ...invalid, id: 'single-prompt', stem: 'What is the meaning of machine learning?' },
+      { ...invalid, id: 'tiny-passage', stem: 'Who received the findings?', passage: 'The research team shared its findings with the local council.' },
+      { ...invalid, id: 'legacy', stem: `${passage}\n\n谁收到了研究结果？` },
+      { ...invalid, id: 'structured', stem: 'Who received the findings?', passage },
+    ]
+    store.currentSet = set
+    const validIds = ['legacy', 'structured']
+    expect(store.availableQuizQuestions.map(({ id }) => id)).toEqual(validIds)
+    expect(store.questionsForKnowledge(['k1']).map(({ id }) => id)).toEqual(validIds)
+
+    store.startQuiz(set.questions)
+    expect(store.quizQuestions.map(({ id }) => id).sort()).toEqual(validIds)
+    expect(store.currentSet.questions[0]).toMatchObject({ id: 'invalid', type: 'reading', answer: 'A', enabled: true })
+
+    store.updateQuestion('invalid', { passage })
+    store.updateQuestion('single-prompt', { type: 'choice' })
+    expect(store.enabledQuestions).toHaveLength(4)
+  })
+
+  it('keeps existing question-bank reading prompts available for practice', () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    set.origin = 'questions'
+    set.questions = [{ ...set.questions[0], type: 'reading', stem: 'Which option best describes the passage?' }]
+    store.currentSet = set
+
+    expect(store.availableQuizQuestions).toHaveLength(1)
+  })
+
   it('updates visual crop boxes on a question', () => {
     const store = useReviewStore()
     const studySet = makeStudySet()

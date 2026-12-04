@@ -6,6 +6,7 @@ import { isReadingWritingQuestionType } from '../services/questions/questionType
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { canSelfAssessResult, isScoreIncluded } from '../services/grading/grader'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import ReadingPassage from './ReadingPassage.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import CodeRunPanel from './CodeRunPanel.vue'
 import CodeReviewPanel from './CodeReviewPanel.vue'
@@ -24,6 +25,10 @@ const emit = defineEmits<{
 const visualOnly = computed(() => isVisualOnlyQuestion(props.result.question))
 const canSelfAssess = computed(() => canSelfAssessResult(props.result))
 const type = computed(() => props.result.question.type)
+const readingEvidence = computed(() => {
+  const evidence = props.result.question.readingEvidence?.trim()
+  if (type.value === 'reading' && evidence !== props.result.question.explanation?.trim()) return evidence
+})
 const readingWritingType = computed(() => isReadingWritingQuestionType(type.value))
 const referenceLabel = computed(() => type.value === 'translation' ? '参考译文' : type.value === 'writing' ? '参考范文' : '标准答案')
 const selfAssessmentText = computed(() => {
@@ -96,7 +101,8 @@ function isExpectedOption(label: string): boolean {
       <span v-else>{{ Math.round(props.result.score * 100) }} 分</span>
     </header>
 
-    <h3>{{ props.result.question.stem }}</h3>
+    <ReadingPassage v-if="type === 'reading' && props.result.question.passage?.trim()" :passage="props.result.question.passage" />
+    <h3 :class="{ 'reading-stem': type === 'reading' }">{{ props.result.question.stem }}</h3>
 
     <QuestionVisualImage
       v-if="props.result.question.visual && props.assetUrl"
@@ -156,6 +162,7 @@ function isExpectedOption(label: string): boolean {
         </section>
       </div>
       <section v-if="props.showAnswer && props.result.question.explanation" class="answer-explanation"><strong>解析</strong><p>{{ props.result.question.explanation }}</p></section>
+      <section v-if="props.showAnswer && readingEvidence" class="answer-explanation"><strong>原文依据</strong><p lang="en">{{ readingEvidence }}</p></section>
       <QuestionReferenceLink v-if="props.showAnswer && props.result.question.reference" :source="props.result.question.reference" />
       <p v-if="props.showAnswer && props.result.question.answerSource === 'ai'" class="setup-hint">参考答案由 AI 生成</p>
     </template>
@@ -163,3 +170,10 @@ function isExpectedOption(label: string): boolean {
     <footer>{{ props.result.detail }}</footer>
   </article>
 </template>
+
+<style scoped>
+.reading-stem {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+</style>

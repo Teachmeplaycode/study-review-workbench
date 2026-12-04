@@ -48,6 +48,7 @@ import { fetchOcrUpdate, importStudyFile } from '../services/importers/fileImpor
 import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../services/importers/importedQuestions'
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
+import { isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
 import { fetchAssistStatus, hintPenalty, writeAssistSettings, type AssistSettings } from '../services/assist/answerAssist'
@@ -124,16 +125,21 @@ export const useReviewStore = defineStore('review', {
       const studySet = this.recentSets.find((item) => item.id === draft?.studySetId)
       if (draft && studySet) {
         await this.loadStudySet(studySet)
-        this.quizQuestions = draft.questions
-        this.answers = draft.answers
-        this.codeSubmissions = draft.codeSubmissions ?? {}
-        this.codeReviews = draft.codeReviews ?? {}
-        this.codeLanguages = draft.codeLanguages ?? {}
-        this.hintUsage = draft.hintUsage ?? {}
-        this.quizConfig = draft.config
-        this.activeQuestionIndex = Math.max(0, Math.min(draft.activeQuestionIndex, draft.questions.length - 1))
-        this.unlockTo(3)
-        this.persistQuizDraft()
+        this.quizQuestions = draft.questions.filter((question) => !needsReadingPassage(question, studySet.origin))
+        if (this.quizQuestions.length) {
+          this.answers = draft.answers
+          this.codeSubmissions = draft.codeSubmissions ?? {}
+          this.codeReviews = draft.codeReviews ?? {}
+          this.codeLanguages = draft.codeLanguages ?? {}
+          this.hintUsage = draft.hintUsage ?? {}
+          this.quizConfig = draft.config
+          const activeId = draft.questions[draft.activeQuestionIndex]?.id
+          this.activeQuestionIndex = Math.max(0, this.quizQuestions.findIndex((question) => question.id === activeId))
+          this.unlockTo(3)
+          this.persistQuizDraft()
+        } else {
+          this.goTo(1)
+        }
       }
       const pendingId = readLocal(PENDING_IMPORT_KEY)
       if (pendingId) void this.resumeAiImport(pendingId)
@@ -158,6 +164,11 @@ export const useReviewStore = defineStore('review', {
       if (!this.currentSet) return
       if (this.quizQuestions.length && !this.results.length) {
         this.unlockTo(3)
+        return
+      }
+      const { origin, questions } = this.currentSet
+      if (!this.enabledQuestions.length && questions.some((question) => !question.ignored && needsReadingPassage(question, origin))) {
+        this.goTo(1)
         return
       }
       this.unlockedIndex = Math.max(this.unlockedIndex, 2)
@@ -198,7 +209,7 @@ export const useReviewStore = defineStore('review', {
         textOcr: this.textOcrEnabled,
         material: { ...this.materialOptions, types: [...this.materialOptions.types] },
       }
-      this.materialOptions.search = false
+      if (!this.materialOptions.types.includes('reading')) this.materialOptions.search = false
       await this.processFileImports(this.importBatchSettings)
     },
 
@@ -839,9 +850,12 @@ export const useReviewStore = defineStore('review', {
     startQuiz(pool?: ParsedQuestion[]) {
       if (!this.currentSet || this.submitting) return
       this.clampQuizCount()
-      const quizQuestions = pool
-        ? buildQuizSession(pool, { ...this.quizConfig, count: pool.length, reviewMode: 'mistakes_first', types: [...PRACTICE_QUESTION_TYPES] }, this.reviewStats)
-        : buildQuizSession(this.currentSet.questions, this.quizConfig, this.reviewStats)
+      const origin = this.currentSet.origin
+      const questions = pool?.filter((question) => isPracticeQuestion(question, origin)) ?? this.enabledQuestions
+      const config = pool
+        ? { ...this.quizConfig, count: questions.length, reviewMode: 'mistakes_first' as const, types: [...PRACTICE_QUESTION_TYPES] }
+        : this.quizConfig
+      const quizQuestions = buildQuizSession(questions, config, this.reviewStats)
       if (!quizQuestions.length) return
       this.quizQuestions = quizQuestions
       this.answers = {}
@@ -1082,7 +1096,7 @@ export const useReviewStore = defineStore('review', {
 
     questionsForKnowledge(ids: string[]): ParsedQuestion[] {
       const wanted = new Set(ids)
-      return (this.currentSet?.questions ?? []).filter((question) => question.enabled && !question.ignored && question.knowledgeIds?.some((id) => wanted.has(id)))
+      return this.enabledQuestions.filter((question) => question.knowledgeIds?.some((id) => wanted.has(id)))
     },
 
     practiceKnowledge(ids: string[]) {
@@ -1172,7 +1186,7 @@ export const useReviewStore = defineStore('review', {
 
     practiceMistakes(questionIds: string[]) {
       const wanted = new Set(questionIds)
-      const pool = (this.currentSet?.questions ?? []).filter((question) => wanted.has(question.id) && !question.ignored)
+      const pool = this.enabledQuestions.filter((question) => wanted.has(question.id))
       if (!pool.length) {
         this.error = '没有可以重练的错题'
         return

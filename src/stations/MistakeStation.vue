@@ -29,7 +29,8 @@ const visible = computed(() => byStatus.value.filter((entry) => {
   if (knowledge.value && !question.knowledgeIds?.includes(knowledge.value)) return false
   return true
 }))
-const practiceIds = computed(() => visible.value.filter((entry) => !entry.resolved).map((entry) => entry.questionId))
+const enabledIds = computed(() => new Set(store.enabledQuestions.map((question) => question.id)))
+const practiceIds = computed(() => visible.value.filter((entry) => !entry.resolved && enabledIds.value.has(entry.questionId)).map((entry) => entry.questionId))
 const openCount = computed(() => entries.value.filter((entry) => !entry.resolved).length)
 const resolvedCount = computed(() => entries.value.length - openCount.value)
 
@@ -222,7 +223,7 @@ function resetFilters() {
           />
 
           <footer class="mistake-card__actions">
-            <button type="button" class="btn-outline btn-sm" @click="store.practiceMistakes([entry.questionId])"><Swords :size="14" /> 单独重练</button>
+            <button type="button" class="btn-outline btn-sm" :disabled="!enabledIds.has(entry.questionId)" @click="store.practiceMistakes([entry.questionId])"><Swords :size="14" /> 单独重练</button>
             <button v-if="!entry.resolved" type="button" class="btn-ghost" @click="store.updateMistake(entry.questionId, { resolved: true })"><Check :size="14" /> 标记已掌握</button>
             <button v-else type="button" class="btn-ghost" @click="store.updateMistake(entry.questionId, { resolved: false })"><Undo2 :size="14" /> 放回待巩固</button>
             <button type="button" class="btn-ghost danger" @click="store.removeMistake(entry.questionId)"><Trash2 :size="14" /> 移出错题本</button>

@@ -83,6 +83,8 @@ export type ParsedQuestion = {
   type: QuestionType
   suggestedType?: QuestionType
   stem: string
+  passage?: string
+  readingEvidence?: string
   options: QuestionOption[]
   answer: string
   explanation?: string

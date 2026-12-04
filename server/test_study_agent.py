@@ -182,16 +182,18 @@ def test_material_import_preserves_selected_questions_when_other_rows_are_invali
             system = payload['messages'][0]['content']
             item = {'stem': 'Translate: I agree.', 'answer': '我同意。', 'knowledgeIds': ['k1']}
             if system == QUESTION_PROMPT:
-                reading = {'type': 'reading', 'stem': 'Tim goes by bus. How does Tim go?',
-                           'options': ['A. By bus', 'B. By train'], 'knowledgeIds': ['k1']}
+                choice = {'type': 'choice', 'stem': 'Tim goes by bus. How does Tim go?',
+                          'options': ['A. By bus', 'B. By train'], 'knowledgeIds': ['k1']}
                 content = {'questions': [
                     {**item, 'type': 'translation'},
                     {**item, 'type': 'short'},
                     {**item, 'type': 'listening'},
                     {**item, 'type': 'translation', 'knowledgeIds': ['missing']},
                     {**item, 'type': 'translation', 'stem': ''},
-                    {**reading, 'answer': 'D'},
-                    {**reading, 'answer': 'A'},
+                    {**choice, 'answer': 'D'},
+                    {**choice, 'answer': 'A'},
+                    {**choice, 'type': 'reading', 'stem': '大学英语四级写作主要分为哪两大核心类别？',
+                     'options': ['A. 议论文和应用文', 'B. 记叙文和说明文'], 'answer': 'A'},
                 ], 'hasMore': False}
             else:
                 content = reply(system, '')
@@ -200,14 +202,96 @@ def test_material_import_preserves_selected_questions_when_other_rows_are_invali
         service = AiImportService(tmp_path / 'ai.sqlite', transport=httpx.MockTransport(handler))
         service.save_settings(AiSettingsInput(apiKey='mock-test-key'))
         job = await service.create_job('答题技巧.txt', 'Translate words in context.', 'material',
-                                       {'types': ['translation', 'reading']})
+                                       {'types': ['translation', 'choice', 'reading']})
         await service.tasks[job['id']]
         done = service.get_job(job['id'])
         assert done['status'] == 'complete', done['error']
         result = done['result']
-        assert [q['type'] for q in result['questions']] == ['translation', 'reading']
+        assert [q['type'] for q in result['questions']] == ['translation', 'choice']
         assert len(result['knowledge']) == 3
-        assert '跳过 5 道' in result['importWarnings'][0]
+        assert '跳过 6 道' in result['importWarnings'][0]
+    asyncio.run(run())
+
+
+def test_reading_only_without_a_passage_keeps_knowledge_and_does_not_generate_generic_items(tmp_path):
+    async def run():
+        seen = []
+        service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(deepseek_handler(seen)))
+        service.save_settings(AiSettingsInput(apiKey="mock-test-key"))
+        notes = "议论文模板：[topic] 某话题。主题词：joint efforts。"
+        job = await service.create_job("四级写作模板.txt", notes, "material", {"types": ["reading"]})
+        await service.tasks[job["id"]]
+        done = service.get_job(job["id"])
+        assert done["status"] == "complete", done["error"]
+        assert done["result"]["questions"] == []
+        assert done["result"]["knowledge"]
+        assert any("阅读" in warning for warning in done["result"]["importWarnings"])
+        assert seen == [KNOWLEDGE_PROMPT, LINK_PROMPT]
+
+    asyncio.run(run())
+
+
+def test_material_import_finds_and_reviews_a_reading_passage_automatically(tmp_path):
+    from server.reading_material import READING_QUESTIONS_PROMPT, READING_VERIFY_PROMPT
+
+    async def run():
+        seen = []
+        first = (
+            "The residents of Maple Street wanted to grow fresh vegetables but few of them had space at home. "
+            "The council offered to lend them an empty lot near the bus station, which they turned into a community garden. "
+            "Rather than dividing the space into private plots, the group decided to share tools, plants, and responsibility for the entire site."
+        )
+        second = (
+            "At first, organizers worried that asking volunteers to work together would make it difficult to find enough people. "
+            "They started offering short shifts and invited families to harvest vegetables after each session. "
+            "Within two months, almost every weekend shift was filled, and a local teacher began bringing pupils to observe how food grows."
+        )
+        passage = f"{first}\n\n{second}"
+        evidence = "They started offering short shifts and invited families to harvest vegetables after each session."
+
+        def handler(request):
+            payload = json.loads(request.content)
+            if request.url.path == "/v1/tools/search":
+                assert "community garden" in payload["query"]
+                return httpx.Response(200, json={"results": [{
+                    "title": "The Maple Street Garden", "url": "https://example.edu/garden", "content": passage,
+                }]})
+
+            system = payload["messages"][0]["content"]
+            seen.append(system)
+            if system == KNOWLEDGE_PROMPT:
+                value = {"points": [{
+                    "title": "社区菜园", "summary": "community garden 指社区共同管理的菜园。", "terms": ["community garden"],
+                }], "hasMore": False}
+            elif system == READING_QUESTIONS_PROMPT:
+                value = {"passages": [{"sourceIndex": 1, "passageLines": [1, 2], "questions": [{
+                    "stem": "How did the organizers make volunteering easier for families?",
+                    "options": [{"label": label, "text": text} for label, text in [
+                        ("A", "They offered short shifts."), ("B", "They assigned each family a private plot."),
+                        ("C", "They paid all the volunteers."), ("D", "They opened a second site."),
+                    ]], "answer": "A", "knowledgeIds": ["k1"], "evidence": evidence,
+                }]}], "hasMore": False}
+            elif system == READING_VERIFY_PROMPT:
+                data = json.loads(payload["messages"][1]["content"][0]["text"])
+                assert data["passages"][0]["text"] == passage
+                value = {"approved": [{"id": 1, "choice": "A"}]}
+            else:
+                raise AssertionError("Reading-only uploads should bypass generic question generation")
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(value)}}]})
+
+        service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(handler))
+        service.save_settings(AiSettingsInput(apiKey="mock-test-key"))
+        job = await service.create_job("四级词汇.txt", "community garden 社区菜园", "material",
+                                       {"types": ["reading"], "search": True})
+        await service.tasks[job["id"]]
+        done = service.get_job(job["id"])
+        assert done["status"] == "complete", done["error"]
+        article_question, = done["result"]["questions"]
+        assert article_question["passage"] == passage and article_question["readingEvidence"] == evidence
+        assert article_question["reference"]["url"] == "https://example.edu/garden"
+        assert article_question["knowledgeIds"] == [done["result"]["knowledge"][0]["id"]]
+        assert seen == [KNOWLEDGE_PROMPT, READING_QUESTIONS_PROMPT, READING_VERIFY_PROMPT]
+
     asyncio.run(run())
 
 

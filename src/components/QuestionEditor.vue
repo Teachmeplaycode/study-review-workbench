@@ -13,6 +13,7 @@ const props = defineProps<{
   canMergeNext: boolean
   selected?: boolean
   assetUrl?: string
+  passageMissing?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -30,7 +31,7 @@ const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].incl
 const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
 const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
 
-function patchText(field: 'stem' | 'answer' | 'explanation', event: Event) {
+function patchText(field: 'stem' | 'passage' | 'answer' | 'explanation', event: Event) {
   const value = (event.target as HTMLTextAreaElement).value
   const patch: Partial<ParsedQuestion> = { [field]: value }
   if (field === 'answer' && allowsAliases.value) patch.blankAnswers = props.question.blankAnswers
@@ -100,6 +101,11 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
     </p>
 
     <template v-else>
+      <p v-if="passageMissing" class="warning">阅读原文缺失或过短，暂不进入练习。补全英文原文或改正题型后即可练习。</p>
+      <label v-if="question.type === 'reading'" class="field">
+        <span>阅读原文</span>
+        <textarea :value="question.passage || ''" :rows="question.passage ? 6 : 3" lang="en" @input="patchText('passage', $event)" />
+      </label>
       <label class="field">
         <span>题干</span>
         <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />

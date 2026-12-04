@@ -350,34 +350,60 @@ class AiImportService:
             return None
 
         extension = Path(filename).suffix.lower()
+        types = list(options.get("types") or [])
+        per_point = int(options.get("perPoint", 2))
+        wants_reading = "reading" in types
+        text = ""
         remote_file = None
         if isinstance(content, str) or extension in TEXT_EXTENSIONS or (extension == ".pdf" and (settings["generator"] == "ollama" or settings["provider"] != "deepseek")):
             text = content if isinstance(content, str) else extract_text(content, extension)
             # Long-context cloud models read bigger sections, so knowledge points merge across fewer seams.
             chunks = study_agent.chunk_material(text, 7000 if settings["generator"] == "ollama" else 24000)
             progress(totalBatches=len(chunks))
-            points = await study_agent.extract_knowledge(chat, [[{"type": "text", "text": chunk}] for chunk in chunks], progress)
+            points = await study_agent.extract_knowledge(
+                chat, [[{"type": "text", "text": chunk}] for chunk in chunks], progress, reading=wants_reading,
+            )
         else:
             if settings["generator"] == "ollama":
                 raise ValueError("本地模型只能读取文字资料，图片请改用云端 API")
             progress(stage="识别文件与版面", totalBatches=1)
             parts, remote_file = await self.file_parts(client, settings, filename, content, extension)
-            points = await study_agent.extract_knowledge(chat, [parts], progress, paged=True)
+            points = await study_agent.extract_knowledge(chat, [parts], progress, paged=True, reading=wants_reading)
+            if wants_reading and extension == ".pdf":
+                try:
+                    text = extract_text(content, extension)
+                except (ValueError, RuntimeError):
+                    pass  # Image-only PDFs can still supply search terms through DeepSeek.
         await study_agent.link_knowledge(chat, points, progress)
         progress(completedBatches=0, totalBatches=(len(points) + 5) // 6)
         use_search = options.get("search", False)
         search_exercises = None
+        search_reading = None
         search_unavailable = use_search and (settings["provider"] != "deepseek" or not settings["apiKey"])
         if use_search and not search_unavailable:
             from .web_check import search as search_web
 
-            async def search_exercises(query: str) -> list[dict]:
-                return await asyncio.wait_for(search_web(client, settings, query, count=3, content_limit=3000), timeout=12)
+            async def search_exercises(query: str, *, content_limit: int = 3000) -> list[dict]:
+                return await asyncio.wait_for(
+                    search_web(client, settings, query, count=3, content_limit=content_limit), timeout=12,
+                )
+
+            async def search_reading(query: str) -> list[dict]:
+                return await search_exercises(query, content_limit=7000)
 
         questions, warnings = await study_agent.generate_questions(
-            chat, points, int(options.get("perPoint", 2)), list(options.get("types") or []), progress,
-            search_exercises=search_exercises,
+            chat, points, per_point, types, progress, search_exercises=search_exercises,
         )
+        if wants_reading:
+            from .reading_material import build_reading_questions
+
+            progress(stage="按资料词汇找题 · 英文原文与作答依据", questionCount=len(questions))
+            reading, reading_warnings = await build_reading_questions(
+                chat, search_reading, points, limit=min(5, max(3, per_point + 1)),
+                topic=Path(filename).stem, provided_text=text,
+            )
+            questions = [*reading, *questions]
+            warnings.extend(reading_warnings)
         if search_unavailable:
             warnings.append("联网找题需要配置 DeepSeek API 和密钥，本次仅使用上传资料。")
         result = {"title": Path(filename).stem, "sourceFile": filename, "text": "", "questions": questions,
@@ -395,6 +421,7 @@ class AiImportService:
 
     async def chat(self, client, settings, system, parts, instruction, parse):
         return await chat_json(client, settings, system, parts, instruction, parse)
+
 
 async def chat_json(client, settings, system, parts, instruction, parse):
     """One JSON request with a single self-repair retry, against the cloud API or local Ollama."""

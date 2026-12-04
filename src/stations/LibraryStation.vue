@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { BookOpen, BrainCircuit, Search, SquarePen, Swords, Trash2, Upload, X } from 'lucide-vue-next'
 import ImportNotices from '../components/ImportNotices.vue'
+import { isPracticeQuestion } from '../services/questions/questionTypes'
 import { QUESTION_TYPE_LABELS } from '../services/questions/visualQuestion'
 import { useReviewStore } from '../stores/review'
 import { QUESTION_TYPES, type QuestionType, type StudySet } from '../types'
@@ -30,7 +31,7 @@ const banks = computed(() => store.recentSets.map((set) => {
   let enabled = 0
   for (const question of set.questions) {
     typeCounts.set(question.type, (typeCounts.get(question.type) ?? 0) + 1)
-    if (question.enabled && !question.ignored) enabled++
+    if (isPracticeQuestion(question, set.origin)) enabled++
   }
   const tags = [...typeCounts.entries()].sort(([, a], [, b]) => b - a).map(([type]) => type)
   return { set, enabled, tags }

@@ -7,7 +7,7 @@ import ImportNotices from '../components/ImportNotices.vue'
 import MasteryRing from '../components/MasteryRing.vue'
 import QuestionTypePicker from '../components/QuestionTypePicker.vue'
 import { useReviewStore } from '../stores/review'
-import { READING_WRITING_QUESTION_TYPES, type ImportMode, type StudySet } from '../types'
+import { READING_WRITING_QUESTION_TYPES, type ImportMode, type QuestionType, type StudySet } from '../types'
 import { questionTypePickerOptions } from '../services/questions/typePickerOptions'
 
 const store = useReviewStore()
@@ -16,6 +16,7 @@ const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 
 
 const materialMode = computed(() => store.importMode === 'material')
 const canSearchPractice = computed(() => store.aiSettings?.provider === 'deepseek' && store.aiSettings.hasApiKey)
+const includesReading = computed(() => store.materialOptions.types.includes('reading'))
 watch(canSearchPractice, (available) => {
   if (!available) store.materialOptions.search = false
 }, { immediate: true })
@@ -55,6 +56,12 @@ function setMode(mode: ImportMode) {
 
 function stepPerPoint(delta: number) {
   store.materialOptions.perPoint = Math.min(4, Math.max(1, store.materialOptions.perPoint + delta))
+}
+
+function updateMaterialTypes(types: QuestionType[]) {
+  const reading = types.includes('reading')
+  if (reading !== includesReading.value) store.materialOptions.search = reading && canSearchPractice.value
+  store.materialOptions.types = types
 }
 
 function summaryLine(set: StudySet) {
@@ -160,11 +167,12 @@ onMounted(() => {
             <button type="button" aria-label="增加" :disabled="store.materialOptions.perPoint >= 4" @click="stepPerPoint(1)"><Plus :size="14" /></button>
             <span>道题</span>
           </div>
-          <QuestionTypePicker v-model="store.materialOptions.types" :options="typeOptions" heading="出题题型" required />
+          <QuestionTypePicker :model-value="store.materialOptions.types" :options="typeOptions" heading="出题题型" required @update:model-value="updateMaterialTypes" />
           <label class="switch-row composer-options__search">
             <span>
               <strong>联网找练习</strong>
-              <small id="practice-search-hint" class="muted">{{ canSearchPractice ? '用 DeepSeek 搜索已有练习，缺少合适题目时由 AI 补齐。搜索按次计费。' : '在设置中选择 DeepSeek 并填写 API Key 后可用。' }}</small>
+              <small id="practice-search-hint" class="muted">{{ canSearchPractice ? (includesReading ? '使用 DeepSeek Search API，搜索按次计费。' : '用 DeepSeek 搜索已有练习，缺少合适题目时由 AI 补齐。搜索按次计费。') : '在设置中选择 DeepSeek 并填写 API Key 后可用。' }}</small>
+              <small v-if="includesReading" class="muted">{{ store.materialOptions.search ? '阅读理解优先使用资料里的英文原文。没有原文时，按资料词汇和主题联网找英文文章。' : '本次只从资料里的英文原文出阅读题。没有原文时会跳过阅读理解。' }}</small>
             </span>
             <input v-model="store.materialOptions.search" type="checkbox" role="switch" class="switch-input" aria-label="联网找练习" aria-describedby="practice-search-hint" :disabled="!canSearchPractice" />
           </label>
