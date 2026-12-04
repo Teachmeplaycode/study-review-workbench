@@ -5,7 +5,7 @@ const SETTINGS_KEY = 'review.answer-assist'
 
 export type AssistSettings = {
   enabled: boolean
-  /** Offer an inline continuation after a pause while writing short answers. */
+  /** Offer a continuation after a pause while writing short answers or essays. */
   autoComplete: boolean
 }
 
@@ -87,6 +87,7 @@ export async function requestAssist(request: AssistRequest): Promise<string> {
       mode: request.mode,
       type,
       stem: (request.stem ?? question?.stem ?? '').slice(0, 4000),
+      passage: type === 'reading' ? question?.passage?.slice(0, 6000) : undefined,
       reference: reference.slice(0, 4000),
       accepted: question?.blankAnswers ?? [],
       userAnswer: request.userAnswer.slice(0, 4000),

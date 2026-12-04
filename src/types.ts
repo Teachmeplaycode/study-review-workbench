@@ -187,6 +187,14 @@ export type CodeReview = {
   language: CodeLanguage
 }
 
+export type LanguageReview = {
+  score: number
+  summary: string
+  referenceAnswer: string
+  issues: { original: string; suggestion: string; reason: string }[]
+  model: string
+}
+
 export type JudgeEnvironment = {
   docker: { available: boolean; version?: string; image?: string; imageReady?: boolean; imageCreated?: string; error?: string }
   packages: string[]
@@ -210,6 +218,7 @@ export type GradedQuestion = {
   codeResult?: CodeRunResult
   codeLanguage?: CodeLanguage
   codeReview?: CodeReview
+  languageReview?: LanguageReview
   hintsUsed?: number
 }
 

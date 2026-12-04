@@ -17,12 +17,15 @@ const error = ref('')
 const controllers: Partial<Record<'hint' | 'complete', AbortController>> = {}
 let timer: ReturnType<typeof setTimeout> | undefined
 
-const isShort = computed(() => props.question.type === 'short')
+const canComplete = computed(() => props.question.type === 'short' || props.question.type === 'writing')
 const text = computed(() => (Array.isArray(props.value) ? props.value.map((item, index) => `第${index + 1}空：${item || '（空）'}`).join('；') : props.value ?? ''))
+const canRequestCompletion = computed(() => canComplete.value && (props.question.type === 'short' || !!text.value.trim()))
 const nextLevel = computed(() => Math.min(3, hints.value.length + 1))
 const context = computed(() => store.knowledgeContext(props.question))
 
 async function call(mode: 'hint' | 'complete') {
+  if (store.submitting || (mode === 'complete' && !canRequestCompletion.value)) return
+  if (mode === 'complete') clearTimeout(timer)
   controllers[mode]?.abort()
   const controller = new AbortController()
   controllers[mode] = controller
@@ -37,14 +40,19 @@ async function call(mode: 'hint' | 'complete') {
       context: context.value,
       signal: controller.signal,
     })
+    if (controller.signal.aborted || store.submitting) return
     if (mode === 'hint') {
-      hints.value = [...hints.value, { level: nextLevel.value, text: result || '暂时没有更好的提示' }]
+      if (!result) {
+        error.value = '暂时没有更好的提示'
+        return
+      }
+      hints.value = [...hints.value, { level: nextLevel.value, text: result }]
       store.recordHint(props.question.id)
     } else {
       suggestion.value = result
     }
   } catch (cause) {
-    if ((cause as Error).name !== 'AbortError') error.value = cause instanceof Error ? cause.message : '本地辅助暂时不可用'
+    if (!controller.signal.aborted) error.value = cause instanceof Error ? cause.message : '本地辅助暂时不可用'
   } finally {
     if (controllers[mode] === controller) {
       controllers[mode] = undefined
@@ -54,7 +62,7 @@ async function call(mode: 'hint' | 'complete') {
 }
 
 function accept() {
-  if (!suggestion.value) return false
+  if (store.submitting || !suggestion.value) return false
   emit('insert', suggestion.value)
   store.recordHint(props.question.id)
   suggestion.value = ''
@@ -62,23 +70,25 @@ function accept() {
 }
 
 function dismiss() {
+  clearTimeout(timer)
   controllers.complete?.abort()
   suggestion.value = ''
 }
 
-// Pause-triggered continuation for short answers, mirroring the code editor's ghost text.
-watch(() => props.value, (value, previous) => {
-  clearTimeout(timer)
-  if (suggestion.value && value !== previous) suggestion.value = ''
-  if (!store.assist.enabled || !store.assist.autoComplete || !isShort.value || typeof value !== 'string') return
+watch(() => props.value, (value) => {
+  dismiss()
+  if (!store.assist.enabled || !store.assist.autoComplete || !canComplete.value || typeof value !== 'string') return
   if (value.trim().length < 6 || /[。.!?！？]\s*$/.test(value)) return
   timer = setTimeout(() => { void call('complete') }, 1400)
+})
+
+watch(() => store.assist.autoComplete, (enabled) => {
+  if (!enabled) clearTimeout(timer)
 })
 
 watch(() => props.question.id, () => {
   dismiss()
   controllers.hint?.abort()
-  clearTimeout(timer)
   hints.value = []
   error.value = ''
 })
@@ -113,10 +123,10 @@ defineExpose({ accept, dismiss, hasSuggestion: () => Boolean(suggestion.value) }
     <p v-if="error" class="error-line" role="alert">{{ error }}</p>
 
     <footer>
-      <button type="button" class="mini-command" :disabled="Boolean(busy) || hints.length >= 3" @click="call('hint')">
+      <button type="button" class="mini-command" :disabled="store.submitting || Boolean(busy) || hints.length >= 3" @click="call('hint')">
         <Lightbulb :size="13" /> {{ hints.length >= 3 ? '提示已用完' : hints.length ? '更具体一点' : '给个提示' }}
       </button>
-      <button v-if="isShort" type="button" class="mini-command" :disabled="Boolean(busy)" @click="call('complete')"><PenLine :size="13" /> 续写一句</button>
+      <button v-if="canComplete" type="button" class="mini-command" :disabled="store.submitting || Boolean(busy) || !canRequestCompletion" @click="call('complete')"><PenLine :size="13" /> 续写一句</button>
       <small class="muted small">每用一次提示，本题计分 ×0.85</small>
     </footer>
   </section>

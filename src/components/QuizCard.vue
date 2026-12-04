@@ -24,15 +24,17 @@ const emit = defineEmits<{
 
 const store = useReviewStore()
 const assist = ref<InstanceType<typeof AnswerAssist> | null>(null)
-const assistEligible = computed(() => store.assist.enabled && !isVisualOnlyQuestion(props.question) && ['blank', 'short', 'cloze'].includes(props.question.type))
 const knowledgeTitles = computed(() => store.knowledgePoints.filter((point) => props.question.knowledgeIds?.includes(point.id)).map((point) => point.title))
 
 function insertSuggestion(text: string) {
-  emit('answer', props.question.id, `${selectedText.value}${text}`)
+  const draft = selectedText.value
+  const separateWords = props.question.type === 'writing' && /[\p{Script=Latin}\d.,!?;:]$/u.test(draft)
+    && /^[\p{Script=Latin}\d]/u.test(text)
+  emit('answer', props.question.id, `${draft}${separateWords ? ' ' : ''}${text}`)
 }
 
 function onEssayKey(event: KeyboardEvent) {
-  if (event.key === 'Tab' && assist.value?.hasSuggestion()) {
+  if (event.key === 'Tab' && !event.shiftKey && assist.value?.hasSuggestion()) {
     event.preventDefault()
     assist.value.accept()
   } else if (event.key === 'Escape') {
@@ -44,6 +46,8 @@ const selectedText = computed(() => (Array.isArray(props.value) ? props.value.jo
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const typeLabel = computed(() => visualQuestionTypeLabel(props.question))
 const choice = computed(() => isChoiceQuestion(props.question))
+const assistEligible = computed(() => store.assist.enabled && !visualOnly.value && !choice.value
+  && ['blank', 'short', 'cloze', 'translation', 'writing', 'reading'].includes(props.question.type))
 const passageParts = computed(() => props.question.type === 'passage_cloze' && !choice.value ? props.question.stem.split(/(_{2,})/) : [])
 const passageBlankCount = computed(() => Math.floor(passageParts.value.length / 2))
 const blankCount = computed(() => {

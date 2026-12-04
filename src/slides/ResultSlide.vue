@@ -64,6 +64,10 @@ async function jumpToWrong() {
 
 <template>
   <section class="result-page">
+    <p v-if="store.answerReviewProgress" class="banner" role="status">
+      正在补判本轮作答 · {{ store.answerReviewProgress.completed }} / {{ store.answerReviewProgress.total }}
+    </p>
+    <p v-if="store.error" class="banner banner--error" role="alert">{{ store.error }}</p>
     <div class="result-top">
       <header class="result-hero card">
         <div class="result-hero__score">
@@ -109,6 +113,7 @@ async function jumpToWrong() {
         :result="result"
         :index="index"
         :show-answer="store.showStandardAnswers"
+        :assessment-pending="store.submitting"
         :asset-url="result.question.visual ? store.assetUrls[result.question.visual.assetId] : undefined"
         @self-assess="store.selfAssessResult"
       />

@@ -84,7 +84,7 @@ onBeforeUnmount(() => {
       <QuestionNumbers v-if="numberNav" :count="total" :active="store.activeQuestionIndex" :done="isDone" :disabled="locked" @jump="jump" />
       <QuestionStrip v-else :count="total" :active="store.activeQuestionIndex" :done="isDone" :disabled="locked" @jump="jump" />
       <button class="btn-dark" type="button" :disabled="!total || locked" @click="submit">
-        {{ store.submitting ? '判分中…' : confirmSubmit ? '确认交卷' : '交卷' }}
+        {{ store.answerReviewProgress ? `AI 判题 ${store.answerReviewProgress.completed}/${store.answerReviewProgress.total}` : store.submitting ? '判分中…' : confirmSubmit ? '确认交卷' : '交卷' }}
       </button>
     </header>
 

@@ -1,4 +1,5 @@
 import type {
+  Attempt,
   GradedQuestion,
   AiImportJob,
   AiSettings,
@@ -65,6 +66,8 @@ export type ReviewState = {
   aiImportEnabled: boolean
   aiJob: AiImportJob | null
   submitting: boolean
+  answerReviewProgress: { completed: number; total: number } | null
+  latestAttempt: Attempt | null
   draftSaveError: string
   attemptId: string
   error: string
@@ -126,6 +129,8 @@ export function createReviewState(): ReviewState {
     aiImportEnabled: true,
     aiJob: null,
     submitting: false,
+    answerReviewProgress: null,
+    latestAttempt: null,
     draftSaveError: '',
     attemptId: '',
     error: '',

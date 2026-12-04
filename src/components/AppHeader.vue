@@ -21,7 +21,7 @@ const tabs = computed<Tab[]>(() => {
     { id: 'recite', label: '背诵', enabled: store.hasKnowledge, active: store.station === 'recite', badge: store.hasKnowledge ? store.graphMetrics.due : 0, go: () => store.openStation('recite') },
     { id: 'bank', label: '核对题目', enabled: true, active: flow && store.slideIndex === 1, go: () => store.goTo(1) },
     { id: 'practice', label: '练习', enabled: Boolean(set?.questions.length), active: flow && (store.slideIndex === 2 || store.slideIndex === 3), go: () => store.openPractice() },
-    { id: 'result', label: '复盘', enabled: store.results.length > 0, active: flow && store.slideIndex === 4, go: () => store.goTo(4) },
+    { id: 'result', label: '复盘', enabled: Boolean(store.results.length || (store.latestAttempt && !store.quizQuestions.length)), active: flow && store.slideIndex === 4, go: () => { void store.openReview() } },
     { id: 'mistakes', label: '错题本', enabled: Boolean(set), active: store.station === 'mistakes', badge: store.mistakes.filter((entry) => !entry.resolved).length, go: () => store.openStation('mistakes') },
   ]
 })
@@ -83,7 +83,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
       </button>
       <div v-if="assistOpen" class="assist-popover" role="dialog" aria-label="本地模型辅助">
         <p class="popover-title">本地模型辅助</p>
-        <p class="popover-text">填空和简答时给分级提示、续写半句，背诵时帮你比对遗漏。只连接你配置的 Ollama。</p>
+        <p class="popover-text">填空、简答、翻译、写作和阅读简答可用分级提示。简答和写作可短续写，背诵可查找遗漏。使用已配置的 Ollama。</p>
         <AssistSwitch show-auto @settings="assistOpen = false" />
       </div>
     </div>

@@ -1,7 +1,21 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import type { Attempt, GradedQuestion, KnowledgeStat, MasterySnapshot, MistakeEntry, QuestionReviewStat, StudyAsset, StudySet } from '../../types'
+import type { Attempt, GradedQuestion, GradeStatus, KnowledgeStat, MasterySnapshot, MistakeEntry, QuestionReviewStat, StudyAsset, StudySet } from '../../types'
 import { summarizeScore } from '../grading/grader'
+import { applyResults, mistakeId } from '../mistakes/mistakeBook'
 import { restoreQuestionType } from '../questions/questionTypes'
+
+const DEFERRED_BY_USER = '保留为待复习'
+
+function updateReviewStat(stat: QuestionReviewStat, previous: GradeStatus, result: GradedQuestion) {
+  const { status, score } = result
+  stat.correctCount += Number(status === 'correct') - Number(previous === 'correct')
+  stat.wrongCount += Number(status === 'wrong') - Number(previous === 'wrong')
+  stat.reviewCount += Number(status === 'review' || status === 'partial') - Number(previous === 'review' || previous === 'partial')
+  stat.correctStreak = status === 'correct' ? Math.max(1, stat.correctStreak) : 0
+  stat.lastStatus = status
+  stat.lastScore = score
+  stat.updatedAt = Date.now()
+}
 
 export async function reviseAttemptAssessment(attemptId: string, questionId: string, status: 'correct' | 'review' | 'wrong'): Promise<void> {
   const db = await getDb()
@@ -12,21 +26,70 @@ export async function reviseAttemptAssessment(attemptId: string, questionId: str
   const previousStatus = result.status
   result.status = status
   result.score = status === 'correct' ? 1 : 0
-  result.detail = status === 'correct' ? '已自评为掌握' : status === 'wrong' ? '已自评为未掌握' : '保留为待复习'
+  result.detail = status === 'correct' ? '已自评为掌握' : status === 'wrong' ? '已自评为未掌握' : DEFERRED_BY_USER
   attempt.score = summarizeScore(attempt.results)
   await tx.objectStore('attempts').put(cloneForDb(attempt))
   const stat = await tx.objectStore('reviewStats').get(createReviewStatId(attempt.studySetId, questionId))
   if (stat?.lastAttemptAt === attempt.createdAt) {
-    stat.correctCount += Number(status === 'correct') - Number(previousStatus === 'correct')
-    stat.wrongCount += Number(status === 'wrong') - Number(previousStatus === 'wrong')
-    stat.reviewCount += Number(status === 'review') - Number(previousStatus === 'review' || previousStatus === 'partial')
-    stat.correctStreak = status === 'correct' ? Math.max(1, stat.correctStreak) : 0
-    stat.lastStatus = status
-    stat.lastScore = result.score
-    stat.updatedAt = Date.now()
+    updateReviewStat(stat, previousStatus, result)
     await tx.objectStore('reviewStats').put(stat)
   }
   await tx.done
+}
+
+/** Merge new language grades into the saved round without replacing a later self-assessment. */
+export async function reviseAttemptLanguageReviews(attempt: Attempt): Promise<void> {
+  const candidates = new Map(attempt.results.filter((result) => result.languageReview).map((result) => [result.question.id, result]))
+  if (!candidates.size) return
+  const db = await getDb()
+  const tx = db.transaction(['attempts', 'reviewStats', 'mistakes'], 'readwrite')
+  const attempts = tx.objectStore('attempts')
+  const stats = tx.objectStore('reviewStats')
+  const mistakes = tx.objectStore('mistakes')
+  try {
+    const saved = await attempts.get(attempt.id)
+    if (!saved || saved.studySetId !== attempt.studySetId || saved.createdAt !== attempt.createdAt) {
+      await tx.done
+      return
+    }
+    let changed = false
+    for (const pending of saved.results) {
+      if (pending.status !== 'review' || pending.languageReview || pending.detail === DEFERRED_BY_USER) continue
+      const grade = candidates.get(pending.question.id)
+      if (!grade?.languageReview || grade.question.type !== pending.question.type ||
+        grade.question.stem !== pending.question.stem || grade.question.passage !== pending.question.passage ||
+        grade.question.answer !== pending.question.answer ||
+        JSON.stringify(grade.userAnswer) !== JSON.stringify(pending.userAnswer)) continue
+
+      pending.languageReview = grade.languageReview
+      pending.expectedAnswer = grade.expectedAnswer
+      pending.score = grade.score
+      pending.status = grade.status
+      pending.detail = grade.detail
+      if (grade.hintsUsed !== undefined) pending.hintsUsed = grade.hintsUsed
+      changed = true
+
+      const stat = await stats.get(createReviewStatId(saved.studySetId, pending.question.id))
+      if (stat?.lastAttemptAt === saved.createdAt) {
+        updateReviewStat(stat, 'review', pending)
+        await stats.put(stat)
+        const mistake = await mistakes.get(mistakeId(saved.studySetId, pending.question.id))
+        if ((mistake?.resolvedAt ?? 0) <= saved.createdAt) {
+          const { changed } = applyResults(mistake ? [mistake] : [], [pending], saved.studySetId, saved.createdAt)
+          await Promise.all(changed.map((entry) => mistakes.put(cloneForDb(entry))))
+        }
+      }
+    }
+    if (changed) {
+      saved.score = summarizeScore(saved.results)
+      await attempts.put(cloneForDb(saved))
+    }
+    await tx.done
+  } catch (error) {
+    try { tx.abort() } catch { /* Already aborted or closed. */ }
+    await tx.done.catch(() => {})
+    throw error
+  }
 }
 
 type ReviewDb = DBSchema & {

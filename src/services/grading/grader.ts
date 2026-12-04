@@ -1,4 +1,4 @@
-import type { CodeReview, CodeSubmission, GradedQuestion, GradeStatus, QuizQuestion, UserAnswer } from '../../types'
+import type { CodeReview, CodeSubmission, GradedQuestion, GradeStatus, LanguageReview, QuizQuestion, UserAnswer } from '../../types'
 import { isReadingWritingQuestionType } from '../questions/questionTypes'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../questions/visualQuestion'
 import { CODE_VERDICT_LABELS } from '../judge/codeJudge'
@@ -65,9 +65,18 @@ export function summarizeScore(results: GradedQuestion[]): number {
   return Math.round(score * 100)
 }
 
+export function applyLanguageReview(result: GradedQuestion, review: LanguageReview) {
+  result.languageReview = review
+  result.expectedAnswer = result.expectedAnswer.trim() || review.referenceAnswer
+  result.score = review.score / 100
+  result.status = review.score >= 85 ? 'correct' : review.score >= 45 ? 'partial' : 'wrong'
+  result.detail = `AI 判题 · ${review.summary}`
+}
+
 export function isScoreIncluded(result: GradedQuestion): boolean {
   const { question, codeResult } = result
   if (isVisualOnlyQuestion(question)) return false
+  if (result.languageReview) return true
   if (question.type === 'code') return Boolean(codeResult?.total || result.codeReview)
   if (isReadingWritingQuestionType(question.type)) return isChoiceQuestion(question) ? hasLanguageChoiceKey(question) : isLanguageObjective(question)
   return Boolean(question.answer.trim())
@@ -75,6 +84,7 @@ export function isScoreIncluded(result: GradedQuestion): boolean {
 
 export function canSelfAssessResult(result: GradedQuestion): boolean {
   const { question, codeResult } = result
+  if (result.languageReview) return false
   if (isReadingWritingQuestionType(question.type)) return !isScoreIncluded(result)
   return !codeResult && (isVisualOnlyQuestion(question) || question.type === 'code' || question.type === 'short' || !question.answer.trim())
 }

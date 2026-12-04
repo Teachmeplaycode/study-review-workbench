@@ -15,6 +15,7 @@ const props = defineProps<{
   result: GradedQuestion
   index: number
   showAnswer: boolean
+  assessmentPending?: boolean
   assetUrl?: string
 }>()
 
@@ -25,15 +26,29 @@ const emit = defineEmits<{
 const visualOnly = computed(() => isVisualOnlyQuestion(props.result.question))
 const canSelfAssess = computed(() => canSelfAssessResult(props.result))
 const type = computed(() => props.result.question.type)
+const languageReview = computed(() => props.result.languageReview)
+const modelReference = computed(() => languageReview.value?.referenceAnswer.trim() ?? '')
+const expectedAnswer = computed(() => props.result.expectedAnswer.trim() ? props.result.expectedAnswer : modelReference.value)
+const usesModelReference = computed(() => Boolean(modelReference.value && !props.result.question.answer.trim()))
+const alternateReference = computed(() =>
+  usesModelReference.value || modelReference.value === expectedAnswer.value.trim() ? '' : modelReference.value,
+)
 const readingEvidence = computed(() => {
   const evidence = props.result.question.readingEvidence?.trim()
   if (type.value === 'reading' && evidence !== props.result.question.explanation?.trim()) return evidence
 })
 const readingWritingType = computed(() => isReadingWritingQuestionType(type.value))
-const referenceLabel = computed(() => type.value === 'translation' ? '参考译文' : type.value === 'writing' ? '参考范文' : '标准答案')
+const referenceLabel = computed(() => {
+  const label = type.value === 'translation' ? '译文' : type.value === 'writing' ? '范文' : '答案'
+  if (usesModelReference.value) return `AI 参考${label}`
+  return label === '答案' ? '标准答案' : `参考${label}`
+})
+const alternateLabel = computed(() => type.value === 'translation' ? 'AI 建议译文' : type.value === 'writing' ? 'AI 建议范文' : 'AI 建议答案')
 const selfAssessmentText = computed(() => {
   if (visualOnly.value) return '图片题暂不自动评分，请按实际掌握情况标记。'
-  if (type.value === 'translation') return '对照参考译文，核对原意、措辞和语法后标记掌握情况。'
+  if (type.value === 'translation') return expectedAnswer.value
+    ? '对照参考译文，核对原意、措辞和语法后标记掌握情况。'
+    : '对照题干，核对自己的译文是否准确、通顺，再标记掌握情况。'
   if (type.value === 'writing') return '对照范文和评分要点，从内容、结构和语言表达自评。'
   if (type.value === 'reading') return '核对参考答案和文章依据后标记掌握情况。'
   if (readingWritingType.value) return '核对参考答案后标记掌握情况。'
@@ -97,7 +112,8 @@ function isExpectedOption(label: string): boolean {
     <header>
       <span class="mono">{{ String(props.index + 1).padStart(2, '0') }}</span>
       <strong>{{ statusLabel(props.result.status) }}</strong>
-      <span v-if="canSelfAssess && !isScoreIncluded(props.result)">自评</span>
+      <span v-if="languageReview">AI 评分 · {{ Math.round(props.result.score * 100) }} 分</span>
+      <span v-else-if="canSelfAssess && !isScoreIncluded(props.result)">自评</span>
       <span v-else>{{ Math.round(props.result.score * 100) }} 分</span>
     </header>
 
@@ -113,13 +129,13 @@ function isExpectedOption(label: string): boolean {
     <div v-if="canSelfAssess" class="self-assess-panel">
       <p>{{ selfAssessmentText }}</p>
       <div class="self-assess-actions">
-        <button type="button" :class="{ active: props.result.status === 'correct' }" @click="emit('selfAssess', props.result.question.id, 'correct')">
+        <button type="button" :class="{ active: props.result.status === 'correct' }" :disabled="props.assessmentPending" @click="emit('selfAssess', props.result.question.id, 'correct')">
           <CheckCircle2 :size="15" /> 掌握
         </button>
-        <button type="button" :class="{ active: props.result.status === 'review' }" @click="emit('selfAssess', props.result.question.id, 'review')">
+        <button type="button" :class="{ active: props.result.status === 'review' }" :disabled="props.assessmentPending" @click="emit('selfAssess', props.result.question.id, 'review')">
           <RotateCcw :size="15" /> 待复习
         </button>
-        <button type="button" :class="{ active: props.result.status === 'wrong' }" @click="emit('selfAssess', props.result.question.id, 'wrong')">
+        <button type="button" :class="{ active: props.result.status === 'wrong' }" :disabled="props.assessmentPending" @click="emit('selfAssess', props.result.question.id, 'wrong')">
           <XCircle :size="15" /> 未掌握
         </button>
       </div>
@@ -157,17 +173,43 @@ function isExpectedOption(label: string): boolean {
           <template v-if="props.showAnswer && props.result.question.type === 'code'">
             <template v-for="(part, partIndex) in codeParts" :key="partIndex"><pre v-if="part.code" class="code-answer">{{ part.text }}</pre><p v-else>{{ part.text }}</p></template>
           </template>
-          <p v-else-if="props.showAnswer">{{ props.result.expectedAnswer || '未确定参考答案，请自行复核' }}</p>
-          <p v-else class="answer-hidden">答案已隐藏，点击上方“查看答案”后显示。</p>
+          <p v-else-if="props.showAnswer">{{ expectedAnswer || '未确定参考答案，请自行复核' }}</p>
+          <p v-else class="answer-hidden">答案已隐藏，点击上方「显示答案」后查看。</p>
         </section>
       </div>
       <section v-if="props.showAnswer && props.result.question.explanation" class="answer-explanation"><strong>解析</strong><p>{{ props.result.question.explanation }}</p></section>
       <section v-if="props.showAnswer && readingEvidence" class="answer-explanation"><strong>原文依据</strong><p lang="en">{{ readingEvidence }}</p></section>
+      <section v-if="props.showAnswer && languageReview" class="answer-explanation language-review" aria-label="AI 点评">
+        <div class="language-review__heading">
+          <strong>AI 点评</strong>
+          <span v-if="languageReview.model" class="muted small">{{ languageReview.model }}</span>
+        </div>
+        <p>{{ languageReview.summary }}</p>
+        <div v-if="alternateReference" class="language-review__alternate">
+          <strong>{{ alternateLabel }}</strong>
+          <p>{{ alternateReference }}</p>
+        </div>
+        <ol v-if="languageReview.issues.length" class="language-review__issues" aria-label="逐处修改建议">
+          <li v-for="(issue, issueIndex) in languageReview.issues" :key="issueIndex">
+            <dl v-if="issue.original || issue.suggestion">
+              <template v-if="issue.original">
+                <dt>{{ type === 'translation' ? '原译' : '原答' }}</dt>
+                <dd>{{ issue.original }}</dd>
+              </template>
+              <template v-if="issue.suggestion">
+                <dt>建议</dt>
+                <dd>{{ issue.suggestion }}</dd>
+              </template>
+            </dl>
+            <p v-if="issue.reason" class="muted">{{ issue.reason }}</p>
+          </li>
+        </ol>
+      </section>
       <QuestionReferenceLink v-if="props.showAnswer && props.result.question.reference" :source="props.result.question.reference" />
-      <p v-if="props.showAnswer && props.result.question.answerSource === 'ai'" class="setup-hint">参考答案由 AI 生成</p>
+      <p v-if="props.showAnswer && props.result.question.answerSource === 'ai' && !usesModelReference" class="setup-hint">参考答案由 AI 生成</p>
     </template>
 
-    <footer>{{ props.result.detail }}</footer>
+    <footer v-if="!languageReview">{{ props.result.detail }}</footer>
   </article>
 </template>
 
@@ -175,5 +217,52 @@ function isExpectedOption(label: string): boolean {
 .reading-stem {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.language-review {
+  overflow-wrap: anywhere;
+}
+
+.language-review__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.language-review__alternate {
+  margin-top: 12px;
+}
+
+.language-review__issues {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.language-review__issues li {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--soft);
+}
+
+.language-review__issues dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.language-review__issues dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.language-review__issues dd {
+  margin: 0;
+  white-space: pre-wrap;
 }
 </style>

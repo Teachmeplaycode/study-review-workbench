@@ -19,7 +19,7 @@ const reason = computed(() => store.assistStatus?.reason ?? 'checking')
     </label>
     <label v-if="props.showAuto && store.assist.enabled" class="assist-auto">
       <input type="checkbox" :checked="store.assist.autoComplete" @change="store.setAssist({ autoComplete: ($event.target as HTMLInputElement).checked })" />
-      <span>写简答时停顿片刻自动续写</span>
+      <span>写简答或作文时停顿片刻自动续写</span>
     </label>
     <p class="service-status" :class="`is-${reason}`" role="status"><i aria-hidden="true" />{{ assistStatusText(store.assistStatus) }}</p>
     <div class="assist-switch__actions">

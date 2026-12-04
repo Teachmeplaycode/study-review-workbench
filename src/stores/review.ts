@@ -23,6 +23,7 @@ import {
   clearStudySets,
   deleteStudySet as deleteStoredStudySet,
   listStudyAssets,
+  listAttempts,
   listReviewStats,
   saveAttempt,
   saveStudyAssets,
@@ -31,6 +32,7 @@ import {
   listStudySets,
   recordReviewStats,
   reviseAttemptAssessment,
+  reviseAttemptLanguageReviews,
   createKnowledgeStatId,
   listKnowledgeStats,
   saveKnowledgeStat,
@@ -40,7 +42,7 @@ import {
   saveMistakes,
   saveSnapshot,
 } from '../services/db/indexedDb'
-import { canSelfAssessResult, gradeQuestion, gradeQuiz, summarizeScore } from '../services/grading/grader'
+import { applyLanguageReview, canSelfAssessResult, gradeQuestion, gradeQuiz, summarizeScore } from '../services/grading/grader'
 import { PRACTICE_QUESTION_TYPES } from '../types'
 import { defaultCodeLanguage, runCode } from '../services/judge/codeJudge'
 import { rescanPageWithBrowserOcr } from '../services/importers/browserOcr'
@@ -68,6 +70,7 @@ import {
 import * as reviewGetters from './reviewGetters'
 import { createReviewState, type FileBatchSettings, type SettingsTab, type Station } from './reviewState'
 import { requestCodeReview } from '../services/judge/codeReview'
+import { needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
 import { writeUiPrefs, type UiPrefs } from '../services/db/uiPrefs'
 
 const PENDING_KNOWLEDGE_SET_KEY = 'review.pending-knowledge-set'
@@ -401,6 +404,8 @@ export const useReviewStore = defineStore('review', {
       clearQuizDraft()
       this.quizQuestions = []
       this.results = []
+      this.latestAttempt = null
+      this.attemptId = ''
       this.answers = {}
       this.codeSubmissions = {}
       this.codeReviews = {}
@@ -413,6 +418,9 @@ export const useReviewStore = defineStore('review', {
       this.reviewStats = await listReviewStats(studySet.id)
       this.knowledgeStats = await listKnowledgeStats(studySet.id)
       ;[this.mistakes, this.snapshots] = await Promise.all([listMistakes(studySet.id), listSnapshots(studySet.id)])
+      const [latest] = await listAttempts(studySet.id)
+      if (this.currentSet?.id !== studySet.id) return
+      this.latestAttempt = latest ?? null
       this.roundSummary = null
       if (studySet.knowledge?.length) this.openStation('graph')
       await this.loadAssetUrls(studySet.id)
@@ -471,6 +479,7 @@ export const useReviewStore = defineStore('review', {
       this.station = null
       this.focusKnowledgeId = null
       this.attemptId = ''
+      this.latestAttempt = null
       this.hintUsage = {}
       this.quizQuestions = []
       this.answers = {}
@@ -920,7 +929,6 @@ export const useReviewStore = defineStore('review', {
           value,
         }))
         const results = gradeQuiz(questions, answers, this.codeSubmissions, this.codeReviews)
-        this.applyHintPenalty(results)
         for (const grade of results) {
           const { question, userAnswer } = grade
           if (question.type !== 'code' || !question.programming?.tests.length || grade.codeResult || typeof userAnswer !== 'string' || !userAnswer.trim()) continue
@@ -930,7 +938,6 @@ export const useReviewStore = defineStore('review', {
             if (this.quizQuestions !== questions) return
             this.recordCodeSubmission(question, { language, source: userAnswer, result })
             Object.assign(grade, gradeQuestion(question, userAnswer, this.codeSubmissions[question.id], this.codeReviews[question.id]))
-            this.applyHintPenalty([grade])
           } catch (cause) {
             if (this.quizQuestions !== questions) return
             grade.detail = cause instanceof Error ? cause.message : '本地判题未完成，请对照参考解自评'
@@ -945,12 +952,15 @@ export const useReviewStore = defineStore('review', {
             await this.reviewCode(question)
             if (this.quizQuestions !== questions) return
             Object.assign(grade, gradeQuestion(question, userAnswer, this.codeSubmissions[question.id], this.codeReviews[question.id]))
-            this.applyHintPenalty([grade])
           } catch (cause) {
             if (this.quizQuestions !== questions) return
             grade.detail = `AI 评判未完成：${cause instanceof Error ? cause.message : '请对照参考解自评'}`
           }
         }
+        const isCurrent = () => this.quizQuestions === questions && this.currentSet?.id === studySetId
+        await this.reviewLanguageAnswers(results, isCurrent)
+        if (!isCurrent()) return
+        this.applyHintPenalty(results)
         this.results = results
         this.resultFilter = 'all'
         this.showStandardAnswers = true
@@ -969,12 +979,90 @@ export const useReviewStore = defineStore('review', {
         const stats = await listReviewStats(studySetId)
         if (this.quizQuestions !== questions) return
         this.attemptId = attempt.id
+        this.latestAttempt = attempt
         this.reviewStats = stats
         await this.afterRound(results, masteryBefore, createdAt)
         this.unlockTo(4)
         clearQuizDraft()
       } catch (error) {
         this.error = error instanceof Error ? error.message : '保存作答失败，请重试'
+      } finally {
+        this.submitting = false
+      }
+    },
+
+    async reviewLanguageAnswers(results: GradedQuestion[], isCurrent: () => boolean, historical = false) {
+      const candidates = results.filter((result) => needsLanguageReview(result)
+        && (!historical || (result.status === 'review' && result.detail !== '保留为待复习')))
+      if (!candidates.length) return
+      this.answerReviewProgress = { completed: 0, total: candidates.length }
+      try {
+        for (let start = 0; start < candidates.length; start += 2) {
+          if (!isCurrent()) return
+          const batch = candidates.slice(start, start + 2)
+          const reviews = await Promise.allSettled(batch.map(requestLanguageReview))
+          if (!isCurrent()) return
+          reviews.forEach((review, index) => {
+            const result = batch[index]
+            if (review.status === 'fulfilled') {
+              applyLanguageReview(result, review.value)
+              if (historical && result.hintsUsed) {
+                result.score *= hintPenalty(result.hintsUsed)
+                result.detail += ` · 使用 ${result.hintsUsed} 次提示`
+              }
+            } else {
+              const message = review.reason instanceof Error ? review.reason.message : '判题服务暂时不可用'
+              result.detail = `AI 判题未完成：${message}`
+            }
+          })
+          this.answerReviewProgress = { completed: Math.min(start + batch.length, candidates.length), total: candidates.length }
+        }
+      } finally {
+        this.answerReviewProgress = null
+      }
+    },
+
+    async openReview() {
+      if (!this.currentSet || this.submitting) return
+      if (this.results.length) {
+        this.goTo(4)
+        return
+      }
+      const attempt = this.latestAttempt
+      if (!attempt || attempt.studySetId !== this.currentSet.id || this.quizQuestions.length) return
+      const results = attempt.results.map((result) => ({ ...result }))
+      this.attemptId = attempt.id
+      this.results = results
+      this.resultFilter = 'all'
+      this.showStandardAnswers = true
+      this.unlockTo(4)
+      this.error = ''
+      this.submitting = true
+      const isCurrent = () => this.attemptId === attempt.id && this.currentSet?.id === attempt.studySetId
+      try {
+        await this.reviewLanguageAnswers(results, isCurrent, true)
+        if (!isCurrent()) return
+        if (results.some((result, i) => result.languageReview && !attempt.results[i].languageReview)) {
+          await reviseAttemptLanguageReviews({ ...attempt, results })
+          const [attempts, stats, mistakes] = await Promise.all([
+            listAttempts(attempt.studySetId), listReviewStats(attempt.studySetId), listMistakes(attempt.studySetId),
+          ])
+          if (!isCurrent()) return
+          const saved = attempts.find((item) => item.id === attempt.id)
+          this.latestAttempt = attempts[0] ?? null
+          this.reviewStats = stats
+          this.mistakes = mistakes
+          if (saved) {
+            const failures = new Map(results.filter((result) => result.detail.startsWith('AI 判题未完成')).map((result) => [result.question.id, result.detail]))
+            this.results = saved.results.map((result) => !result.languageReview && failures.has(result.question.id)
+              ? { ...result, detail: failures.get(result.question.id)! }
+              : result)
+          }
+        } else {
+          this.results = [...results]
+        }
+      } catch (error) {
+        if (isCurrent()) this.error = error instanceof Error ? error.message : '本轮判题结果未保存'
       } finally {
         this.submitting = false
       }
@@ -991,6 +1079,7 @@ export const useReviewStore = defineStore('review', {
     },
 
     async selfAssessResult(questionId: string, status: 'correct' | 'review' | 'wrong') {
+      if (this.submitting) return
       const result = this.results.find((item) => item.question.id === questionId)
       if (!result || !canSelfAssessResult(result)) return
 

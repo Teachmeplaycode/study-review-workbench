@@ -455,7 +455,7 @@ onBeforeUnmount(() => {
 
             <section class="usage">
               <div class="usage__head">
-                <div><strong>AI 评判使用</strong><p class="muted small">云端模型一次评完，几秒出结果；本地模型会先拆要求再逐条核对，不消耗额度，9B 模型约 20 秒一题</p></div>
+                <div><strong>AI 评判使用</strong><p class="muted small">编程题、翻译、写作、开放阅读和简答共用此处的评判模型。</p></div>
                 <div class="segmented">
                   <button type="button" :class="{ active: draft.codeReviewer === 'ollama' }" @click="draft.codeReviewer = 'ollama'">本地 Ollama</button>
                   <button type="button" :class="{ active: draft.codeReviewer === 'api' }" @click="draft.codeReviewer = 'api'">云端 API</button>
@@ -463,7 +463,7 @@ onBeforeUnmount(() => {
               </div>
               <p v-if="draft.codeReviewer === 'api'" class="muted small">使用 {{ draft.model }}{{ saved?.hasApiKey ? '' : '。还没有填写 API Key，会自动改用本地 Ollama' }}。</p>
               <label v-else class="model-field">
-                <input v-model.trim="draft.codeReviewModel" list="ollama-models" spellcheck="false" aria-label="代码评判模型" />
+                <input v-model.trim="draft.codeReviewModel" list="ollama-models" spellcheck="false" aria-label="AI 评判模型" />
                 <span v-if="ollama" class="model-state" :class="installed.has(draft.codeReviewModel) ? 'ok' : 'missing'">{{ installed.has(draft.codeReviewModel) ? '已安装' : '未安装' }}</span>
               </label>
             </section>
@@ -543,7 +543,7 @@ onBeforeUnmount(() => {
                 <input v-model.trim="draft.assistModel" list="ollama-models" spellcheck="false" aria-label="作答提示模型" />
                 <span v-if="ollama" class="model-state" :class="installed.has(draft.assistModel) ? 'ok' : 'missing'">{{ installed.has(draft.assistModel) ? '已安装' : '未安装' }}</span>
               </label>
-              <label v-if="store.assist.enabled" class="check"><input type="checkbox" :checked="store.assist.autoComplete" @change="store.setAssist({ autoComplete: ($event.target as HTMLInputElement).checked })" /> 写简答时停顿片刻自动续写</label>
+              <label v-if="store.assist.enabled" class="check"><input type="checkbox" :checked="store.assist.autoComplete" @change="store.setAssist({ autoComplete: ($event.target as HTMLInputElement).checked })" /> 写简答或作文时停顿片刻自动续写</label>
             </section>
 
             <section class="usage">

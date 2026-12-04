@@ -1,9 +1,9 @@
 import type { CodeLanguage, CodeReview, JudgeEnvironment } from '../../types'
 
-async function judgeRequest<T>(path: string, init?: RequestInit): Promise<T> {
+export async function judgeRequest<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`/api/judge${path}`, init)
+    response = await fetch(path, init)
   } catch {
     throw new Error('连接不到本地后端，请先运行 npm run dev:all')
   }
@@ -14,7 +14,7 @@ async function judgeRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function requestCodeReview(input: { language: CodeLanguage; source: string; problem: string; reference: string }): Promise<CodeReview> {
-  const review = await judgeRequest<Omit<CodeReview, 'source' | 'language'>>('/review', {
+  const review = await judgeRequest<Omit<CodeReview, 'source' | 'language'>>('/api/judge/review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...input, problem: input.problem.slice(0, 8000), reference: input.reference.slice(0, 16000) }),
@@ -23,9 +23,9 @@ export async function requestCodeReview(input: { language: CodeLanguage; source:
 }
 
 export function fetchJudgeEnvironment(): Promise<JudgeEnvironment> {
-  return judgeRequest('/environment')
+  return judgeRequest('/api/judge/environment')
 }
 
 export function buildJudgeEnvironment(): Promise<{ state: string }> {
-  return judgeRequest('/environment/build', { method: 'POST' })
+  return judgeRequest('/api/judge/environment/build', { method: 'POST' })
 }

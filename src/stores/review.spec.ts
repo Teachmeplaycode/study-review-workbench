@@ -1,10 +1,17 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { OcrPage, StudySet } from '../types'
-import { recordReviewStats, saveImportedStudySet } from '../services/db/indexedDb'
+import type { Attempt, OcrPage, StudySet } from '../types'
+import { listAttempts, recordReviewStats, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
 import { requestCodeReview } from '../services/judge/codeReview'
+import { requestLanguageReview } from '../services/judge/languageReview'
+import { gradeQuestion } from '../services/grading/grader'
+
+vi.mock('../services/judge/languageReview', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../services/judge/languageReview')>(),
+  requestLanguageReview: vi.fn(),
+}))
 
 vi.mock('../services/judge/codeReview', () => ({
   requestCodeReview: vi.fn((input: { source: string; language: string }) => Promise.resolve({
@@ -18,8 +25,10 @@ vi.mock('../services/db/indexedDb', () => ({
   listStudyAssets: vi.fn(() => Promise.resolve([])),
   listReviewStats: vi.fn(() => Promise.resolve([])),
   listStudySets: vi.fn(() => Promise.resolve([])),
+  listAttempts: vi.fn(() => Promise.resolve([])),
   recordReviewStats: vi.fn(() => Promise.resolve()),
   saveAttempt: vi.fn(() => Promise.resolve()),
+  reviseAttemptLanguageReviews: vi.fn(() => Promise.resolve()),
   saveStudyAssets: vi.fn(() => Promise.resolve()),
   saveStudySet: vi.fn(() => Promise.resolve()),
   saveImportedStudySet: vi.fn(() => Promise.resolve()),
@@ -345,6 +354,92 @@ describe('review store code review', () => {
     store.setAnswer('q_code', 'print(2)')
     await store.submitQuiz()
     expect(requestCodeReview).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('review store language grading', () => {
+  const review = {
+    score: 70, summary: '意思基本准确，但漏译一起。', referenceAnswer: 'They rebuilt the library together.',
+    issues: [{ original: 'rebuilt the library', suggestion: 'rebuilt the library together', reason: '补全一起' }],
+    model: 'qwen3.5:9b',
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    vi.mocked(requestLanguageReview).mockReset().mockResolvedValue(review)
+    vi.mocked(listAttempts).mockReset().mockResolvedValue([])
+  })
+
+  it('grades a missing-key translation in the same submission and saves the AI reference', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const translation = { ...set.questions[0], id: 'translation', type: 'translation' as const,
+      stem: '他们一起重建了图书馆。', answer: '', options: [], answerSource: 'missing' as const }
+    set.questions.push(translation)
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('q_1', 'A')
+    store.setAnswer('translation', 'They rebuilt the library.')
+    store.recordHint('translation')
+    await store.submitQuiz()
+
+    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
+    expect(store.results.find((item) => item.question.id === 'translation')).toMatchObject({
+      languageReview: review, expectedAnswer: review.referenceAnswer, status: 'partial', score: 0.595, hintsUsed: 1,
+    })
+    expect(store.score).toBe(80)
+    expect(store.slideIndex).toBe(4)
+    expect(saveAttempt).toHaveBeenCalledTimes(1)
+    expect(recordReviewStats).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a pending result for provider failure and skips blank and objective answers', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const base = set.questions[0]
+    set.questions.push(
+      { ...base, id: 'translation', type: 'translation', stem: '译成英语：图书馆已经开放。', answer: '', options: [] },
+      { ...base, id: 'writing', type: 'writing', stem: 'Describe a useful habit.', answer: '', options: [] },
+    )
+    vi.mocked(requestLanguageReview).mockRejectedValueOnce(new Error('模型未启动'))
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('q_1', 'A')
+    store.setAnswer('translation', 'The library is open.')
+    await store.submitQuiz()
+
+    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
+    expect(store.results.find((item) => item.question.id === 'translation')).toMatchObject({
+      status: 'review', detail: 'AI 判题未完成：模型未启动',
+    })
+    expect(store.score).toBe(100)
+    expect(saveAttempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('reopens and grades the previously submitted round with the same attempt id', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const question = { ...set.questions[0], type: 'translation' as const, sourceType: 'translation' as const,
+      stem: '他们一起重建了图书馆。', answer: '', options: [] }
+    const attempt: Attempt = {
+      id: 'old-attempt', studySetId: set.id, createdAt: 123, score: 0,
+      answers: [{ questionId: question.id, value: 'They rebuilt the library.' }],
+      results: [gradeQuestion(question, 'They rebuilt the library.')],
+    }
+    vi.mocked(listAttempts).mockResolvedValueOnce([attempt])
+    vi.mocked(reviseAttemptLanguageReviews).mockImplementationOnce(async (updated) => {
+      vi.mocked(listAttempts).mockResolvedValueOnce([updated])
+    })
+    await store.loadStudySet(set)
+    await store.openReview()
+
+    expect(store.attemptId).toBe(attempt.id)
+    expect(store.slideIndex).toBe(4)
+    expect(store.results[0].languageReview).toEqual(review)
+    expect(reviseAttemptLanguageReviews).toHaveBeenCalledTimes(1)
+    expect(saveAttempt).not.toHaveBeenCalled()
+    expect(recordReviewStats).not.toHaveBeenCalled()
   })
 })
 
