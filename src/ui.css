@@ -957,6 +957,18 @@ progress::-moz-progress-bar { background: var(--blue); }
   padding: 0 4px;
 }
 
+.composer-options__search {
+  flex-basis: 100%;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.composer-options__search:has(:disabled),
+.composer-options__search .switch-input:disabled {
+  cursor: default;
+}
+
 .stepper {
   display: inline-flex;
   align-items: center;

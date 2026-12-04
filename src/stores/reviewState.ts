@@ -8,7 +8,6 @@ import type {
   MasterySnapshot,
   MistakeEntry,
   RoundSummary,
-  QuestionType,
   CodeLanguage,
   CodeReview,
   CodeSubmission,
@@ -71,7 +70,7 @@ export type ReviewState = {
   error: string
   station: Station | null
   importMode: ImportMode
-  materialOptions: { perPoint: number; types: QuestionType[] }
+  materialOptions: MaterialOptions
   knowledgeStats: KnowledgeStat[]
   focusKnowledgeId: string | null
   hintUsage: Record<string, number>
@@ -132,7 +131,7 @@ export function createReviewState(): ReviewState {
     error: '',
     station: null,
     importMode: 'material',
-    materialOptions: { perPoint: 2, types: ['choice', 'true_false', 'blank', 'short'] },
+    materialOptions: { perPoint: 2, types: ['choice', 'true_false', 'blank', 'short'], search: false },
     knowledgeStats: [],
     focusKnowledgeId: null,
     hintUsage: {},

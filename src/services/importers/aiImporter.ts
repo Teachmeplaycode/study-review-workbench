@@ -16,7 +16,7 @@ export function getAiSettings(): Promise<AiSettings> {
   return aiRequest('/settings')
 }
 
-export type MaterialOptions = { perPoint: number; types: QuestionType[] }
+export type MaterialOptions = { perPoint: number; types: QuestionType[]; search: boolean }
 
 export async function startAiImport(file: File, mode: ImportMode = 'questions', options?: MaterialOptions): Promise<AiImportJob> {
   if (file.size > 25 * 1024 * 1024) throw new Error('文件不能超过 25MB')
@@ -27,6 +27,7 @@ export async function startAiImport(file: File, mode: ImportMode = 'questions', 
     body.append('perPoint', String(options.perPoint))
     body.append('types', options.types.join(','))
   }
+  if (mode === 'material') body.append('search', String(options?.search ?? false))
   const job = await aiRequest<AiImportJob>('/imports', { method: 'POST', body })
   writeLocal(PENDING_IMPORT_KEY, job.id)
   return job

@@ -5,15 +5,21 @@ coroutine, so the same pipeline runs against DeepSeek or a local Ollama model an
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
 from typing import Awaitable, Callable
 
-from .ai_import import LANGUAGE_QUESTION_TYPE_NAMES, ModelOutputError, normalize_batch
+import httpx
+
+from .ai_import import IMPORT_QUESTION_TYPE_NAMES, LANGUAGE_QUESTION_TYPE_NAMES, ModelOutputError, normalize_batch
+from .exercise_search import exercise_text_key, extract_exercises
+from .web_check import build_query
 
 Chat = Callable[[str, list, str, Callable], Awaitable[object]]
 Progress = Callable[..., None]
+ExerciseSearch = Callable[[str], Awaitable[list[dict]]]
 
 MAX_POINTS = 160
 LINK_TYPES = {"prerequisite", "related"}
@@ -264,30 +270,100 @@ def parse_generated_questions(raw: str, refs: dict[str, str], allowed: set[str])
     return accepted, len(items) - len(accepted)
 
 
-async def generate_questions(chat: Chat, points: list[dict], per_point: int, types: list[str], progress: Progress) -> tuple[list[dict], list[str]]:
+async def search_batch_sources(search: ExerciseSearch, batch: list[dict], keywords: list[str],
+                               searched: set[str]) -> tuple[list[dict], int]:
+    sources: dict[str, dict] = {}
+    lookups = failures = 0
+    for point in sorted(batch, key=lambda p: p["importance"], reverse=True):
+        if lookups == 2:
+            break
+        keyword = keywords[len(searched) % len(keywords)]
+        query = " ".join(filter(None, (build_query(point)[:94], keyword, "练习题 参考答案")))
+        if query in searched:
+            continue
+        searched.add(query)
+        lookups += 1
+        try:
+            results = await search(query)
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
+            failures += 1
+            continue
+        for source in results:
+            if source.get("content"):
+                sources.setdefault(source["url"], source)
+    return list(sources.values()), failures
+
+
+def unique_exercises(questions: list[dict], seen: set[str]) -> list[dict]:
+    unique = []
+    for question in questions:
+        key = exercise_text_key(question["stem"])
+        if key not in seen:
+            seen.add(key)
+            unique.append(question)
+    return unique
+
+
+async def generate_questions(chat: Chat, points: list[dict], per_point: int, types: list[str], progress: Progress,
+                             *, search_exercises: ExerciseSearch | None = None) -> tuple[list[dict], list[str]]:
     questions: list[dict] = []
     batches = [points[i:i + 6] for i in range(0, len(points), 6)]
     allowed = list(dict.fromkeys(kind for kind in types if kind in GENERATABLE_QUESTION_TYPES)) or ["choice", "blank", "short"]
     allowed_set = set(allowed)
     formats = "\n".join(f"{kind}：{QUESTION_FORMATS[kind]}" for kind in allowed)
+    keywords = [IMPORT_QUESTION_TYPE_NAMES[kind] for kind in allowed]
+    searched: set[str] = set()
+    seen_stems: set[str] = set()
+    sourced_count = search_failures = 0
     skipped_questions = empty_batches = 0
     for index, batch in enumerate(batches):
-        progress(stage=f"根据知识点出题 · 第 {index + 1}/{len(batches)} 批", questionCount=len(questions))
         refs = {f"k{i + 1}": point["id"] for i, point in enumerate(batch)}
         payload = [{"id": ref, "title": p["title"], "summary": p["summary"], "keyPoints": p["keyPoints"], "importance": p["importance"]} for ref, p in zip(refs, batch)]
         count = sum(max(1, min(per_point + (p["importance"] == 3), 5)) for p in batch)
-        instruction = (f"共出约 {count} 题，核心知识点（importance 3）多出一题。题型从 {', '.join(allowed)} 中选择。"
-                       f"\n本次题型格式：\n{formats}\n知识点：{json.dumps(payload, ensure_ascii=False)}")
-        try:
-            accepted, skipped = await chat(QUESTION_PROMPT, [{"type": "text", "text": "按要求出题。"}], instruction,
-                                           lambda raw: parse_generated_questions(raw, refs, allowed_set))
-        except ModelOutputError:
-            accepted, skipped = [], 0
+        sourced = []
+        if search_exercises:
+            progress(stage=f"按知识点联网找题 · 第 {index + 1}/{len(batches)} 批", questionCount=len(questions))
+            sources, failures = await search_batch_sources(search_exercises, batch, keywords, searched)
+            search_failures += failures
+            if sources:
+                try:
+                    sourced = await extract_exercises(chat, refs, payload, sources, formats, allowed_set, min(6, count))
+                except ModelOutputError:
+                    search_failures += 1
+            sourced = unique_exercises(sourced, seen_stems)
+            sourced_count += len(sourced)
+            questions.extend(sourced)
+
+        accepted, skipped = [], 0
+        remaining = count - len(sourced)
+        if remaining:
+            progress(stage=f"根据知识点出题 · 第 {index + 1}/{len(batches)} 批", questionCount=len(questions))
+            instruction = (f"共出约 {remaining} 题，核心知识点（importance 3）优先。题型从 {', '.join(allowed)} 中选择。"
+                           f"\n本次题型格式：\n{formats}\n知识点：{json.dumps(payload, ensure_ascii=False)}")
+            if sourced:
+                local_refs = {point_id: ref for ref, point_id in refs.items()}
+                covered = [{"stem": q["stem"][:180], "knowledgeIds": [local_refs[point_id] for point_id in q["knowledgeIds"]]}
+                           for q in sourced]
+                instruction += f"\n避开已收录的题目，优先补充覆盖较少的知识点。已收录：{json.dumps(covered, ensure_ascii=False)}"
+            try:
+                accepted, skipped = await chat(QUESTION_PROMPT, [{"type": "text", "text": "按要求出题。"}], instruction,
+                                               lambda raw: parse_generated_questions(raw, refs, allowed_set))
+            except ModelOutputError:
+                pass
+            if search_exercises:
+                accepted = unique_exercises(accepted, seen_stems)
         questions.extend(accepted)
         skipped_questions += skipped
-        empty_batches += not accepted
+        empty_batches += not (sourced or accepted)
         progress(completedBatches=index + 1, questionCount=len(questions))
     warnings = []
+    if search_exercises:
+        if sourced_count:
+            warnings.append(f"收录了 {sourced_count} 道有网页出处的练习题。")
+        else:
+            warnings.append("本次没有找到可核对的网页练习题。")
+        if search_failures:
+            warnings.append("部分联网找题未完成，已保留可用结果。")
     if skipped_questions:
         warnings.append(f"已跳过 {skipped_questions} 道题型不符或格式有误的题目。")
     if empty_batches:

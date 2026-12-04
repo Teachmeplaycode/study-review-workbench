@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { ArrowRight, BrainCircuit, Check, Loader2, Minus, Plus, Swords, X } from 'lucide-vue-next'
 import FileDrop from '../components/FileDrop.vue'
 import AiImportSettings from '../components/AiImportSettings.vue'
@@ -15,6 +15,11 @@ const store = useReviewStore()
 const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 'short', ...READING_WRITING_QUESTION_TYPES])
 
 const materialMode = computed(() => store.importMode === 'material')
+const canSearchPractice = computed(() => store.aiSettings?.provider === 'deepseek' && store.aiSettings.hasApiKey)
+watch(canSearchPractice, (available) => {
+  if (!available) store.materialOptions.search = false
+}, { immediate: true })
+
 const job = computed(() => store.aiJob)
 const batch = computed(() => store.importBatch)
 const batchCompleted = computed(() => batch.value.filter((item) => item.status === 'complete').length)
@@ -34,7 +39,7 @@ const stages = computed(() => {
   const stage = job.value?.stage ?? ''
   let current = 0
   if (/关系|归纳完成/.test(stage)) current = 1
-  if (/出题|复核|整理第/.test(stage)) current = 2
+  if (/出题|找题|复核|整理第/.test(stage)) current = 2
   if (materialMode.value && /整理第/.test(stage)) current = 0
   if (!materialMode.value && /整理/.test(stage)) current = 1
   if (!materialMode.value && /复核/.test(stage)) current = 2
@@ -156,6 +161,13 @@ onMounted(() => {
             <span>道题</span>
           </div>
           <QuestionTypePicker v-model="store.materialOptions.types" :options="typeOptions" heading="出题题型" required />
+          <label class="switch-row composer-options__search">
+            <span>
+              <strong>联网找练习</strong>
+              <small id="practice-search-hint" class="muted">{{ canSearchPractice ? '用 DeepSeek 搜索已有练习，缺少合适题目时由 AI 补齐。搜索按次计费。' : '在设置中选择 DeepSeek 并填写 API Key 后可用。' }}</small>
+            </span>
+            <input v-model="store.materialOptions.search" type="checkbox" role="switch" class="switch-input" aria-label="联网找练习" aria-describedby="practice-search-hint" :disabled="!canSearchPractice" />
+          </label>
         </div>
         <div v-else-if="!store.importing" class="composer-options">
           <label class="check"><input v-model="store.aiImportEnabled" type="checkbox" /> 用 AI 整理题干、选项和答案</label>

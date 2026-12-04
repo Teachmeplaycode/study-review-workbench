@@ -6,6 +6,7 @@ import { isReadingWritingQuestionType } from '../services/questions/questionType
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { canSelfAssessResult, isScoreIncluded } from '../services/grading/grader'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import CodeRunPanel from './CodeRunPanel.vue'
 import CodeReviewPanel from './CodeReviewPanel.vue'
 
@@ -155,6 +156,7 @@ function isExpectedOption(label: string): boolean {
         </section>
       </div>
       <section v-if="props.showAnswer && props.result.question.explanation" class="answer-explanation"><strong>解析</strong><p>{{ props.result.question.explanation }}</p></section>
+      <QuestionReferenceLink v-if="props.showAnswer && props.result.question.reference" :source="props.result.question.reference" />
       <p v-if="props.showAnswer && props.result.question.answerSource === 'ai'" class="setup-hint">参考答案由 AI 生成</p>
     </template>
 

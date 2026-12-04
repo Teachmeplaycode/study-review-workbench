@@ -53,25 +53,30 @@ def parse_verdict(raw: str, count: int) -> dict:
     return {"verdict": verdict, "note": note.strip()[:300], "corrections": corrections, "citations": citations}
 
 
-async def search(client, settings, query: str, count=6) -> list[dict]:
+async def search(client, settings, query: str, count=6, *, content_limit: int = 0) -> list[dict]:
     response = await client.post(search_url(settings["baseUrl"]), headers={"Authorization": f"Bearer {settings['apiKey']}"},
                                  json={"query": query, "count": count, "need_content": True})
     if response.status_code == 402:
-        raise ValueError("DeepSeek 账户余额不足，联网查证暂时不可用")
+        raise ValueError("DeepSeek 账户余额不足，联网搜索暂时不可用")
     if response.status_code == 429:
         raise ValueError("搜索请求太频繁，请稍后再试")
     try:
         payload = response.json()
     except ValueError as error:
         raise ValueError(f"搜索接口返回了无效响应（HTTP {response.status_code}）") from error
+    if not isinstance(payload, dict):
+        raise ValueError(f"搜索接口返回了无效响应（HTTP {response.status_code}）")
     if response.is_error:
         message = (payload.get("error") or {}).get("message", "") if isinstance(payload.get("error"), dict) else ""
         raise ValueError(f"搜索失败（HTTP {response.status_code}）{message}".strip())
+    results = payload.get("results")
+    if not isinstance(results, list):
+        raise ValueError("搜索接口未返回结果数组")
     sources = []
-    for item in payload.get("results") or []:
+    for item in results:
         if not isinstance(item, dict) or not isinstance(item.get("url"), str) or not item["url"].startswith(("http://", "https://")):
             continue
-        sources.append({
+        source = {
             "index": len(sources) + 1,
             "title": str(item.get("title") or item["url"])[:160],
             "url": item["url"],
@@ -80,7 +85,11 @@ async def search(client, settings, query: str, count=6) -> list[dict]:
             # Full page text is better evidence than a two-line snippet; keep the request bounded.
             "summary": str(item.get("content") or item.get("summary") or item.get("snippet") or "")[:1500],
             "authority": item.get("authority") if isinstance(item.get("authority"), int) else -1,
-        })
+        }
+        if content_limit:
+            content = item.get("content")
+            source["content"] = content[:content_limit] if isinstance(content, str) else ""
+        sources.append(source)
     return sources
 
 

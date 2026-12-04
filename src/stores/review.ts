@@ -198,6 +198,7 @@ export const useReviewStore = defineStore('review', {
         textOcr: this.textOcrEnabled,
         material: { ...this.materialOptions, types: [...this.materialOptions.types] },
       }
+      this.materialOptions.search = false
       await this.processFileImports(this.importBatchSettings)
     },
 

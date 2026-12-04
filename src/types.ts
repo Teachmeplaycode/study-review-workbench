@@ -76,6 +76,8 @@ export type QuestionVisual = {
   engine?: OcrEngineKind
 }
 
+export type QuestionReference = { title: string; url: string }
+
 export type ParsedQuestion = {
   id: string
   type: QuestionType
@@ -84,6 +86,7 @@ export type ParsedQuestion = {
   options: QuestionOption[]
   answer: string
   explanation?: string
+  reference?: QuestionReference
   answerSource?: 'source' | 'ai' | 'missing'
   sourceLabel?: string
   blankAnswers?: string[][]

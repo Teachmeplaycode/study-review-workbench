@@ -118,6 +118,7 @@ class TextImportInput(BaseModel):
     mode: str = "questions"
     perPoint: int = Field(default=2, ge=1, le=4)
     types: list[str] = Field(default_factory=lambda: ["choice", "true_false", "blank", "short"])
+    search: bool = False
 
 
 class KnowledgeQuestionInput(BaseModel):
@@ -364,9 +365,21 @@ class AiImportService:
             points = await study_agent.extract_knowledge(chat, [parts], progress, paged=True)
         await study_agent.link_knowledge(chat, points, progress)
         progress(completedBatches=0, totalBatches=(len(points) + 5) // 6)
+        use_search = options.get("search", False)
+        search_exercises = None
+        search_unavailable = use_search and (settings["provider"] != "deepseek" or not settings["apiKey"])
+        if use_search and not search_unavailable:
+            from .web_check import search as search_web
+
+            async def search_exercises(query: str) -> list[dict]:
+                return await asyncio.wait_for(search_web(client, settings, query, count=3, content_limit=3000), timeout=12)
+
         questions, warnings = await study_agent.generate_questions(
             chat, points, int(options.get("perPoint", 2)), list(options.get("types") or []), progress,
+            search_exercises=search_exercises,
         )
+        if search_unavailable:
+            warnings.append("联网找题需要配置 DeepSeek API 和密钥，本次仅使用上传资料。")
         result = {"title": Path(filename).stem, "sourceFile": filename, "text": "", "questions": questions,
                   "knowledge": [study_agent.public_point(p) for p in points]}
         if warnings:
@@ -727,7 +740,8 @@ def create_ai_router(service: AiImportService):
         return await ollama_status(target, transport=service.transport)
 
     @router.post("/imports", status_code=202)
-    async def import_file(file: UploadFile = File(...), mode: str = Form("questions"), perPoint: int = Form(2), types: str = Form("")):
+    async def import_file(file: UploadFile = File(...), mode: str = Form("questions"), perPoint: int = Form(2),
+                          types: str = Form(""), search: bool = Form(False)):
         filename = Path(file.filename or "上传文件").name
         if Path(filename).suffix.lower() not in SUPPORTED_EXTENSIONS:
             raise HTTPException(415, "支持 docx、doc、pptx、ppt、pdf、txt、md 和 PNG、JPEG、WebP、GIF 图片")
@@ -739,14 +753,15 @@ def create_ai_router(service: AiImportService):
             raise HTTPException(413, "文件不能超过 25MB")
         if mode == "knowledge":
             raise HTTPException(422, "从题库归纳知识点请使用 /imports/knowledge")
-        options = {"perPoint": max(1, min(perPoint, 4)), "types": [kind for kind in types.split(",") if kind]}
+        options = {"perPoint": max(1, min(perPoint, 4)), "types": [kind for kind in types.split(",") if kind], "search": search}
         return await service.create_job(filename, content, mode, options)
 
     @router.post("/imports/text", status_code=202)
     async def import_text(data: TextImportInput):
         if data.mode == "knowledge":
             raise HTTPException(422, "从题库归纳知识点请使用 /imports/knowledge")
-        return await service.create_job(data.sourceFile, data.text, data.mode, {"perPoint": data.perPoint, "types": data.types})
+        return await service.create_job(data.sourceFile, data.text, data.mode,
+                                        {"perPoint": data.perPoint, "types": data.types, "search": data.search})
 
     @router.post("/imports/knowledge", status_code=202)
     async def import_knowledge(data: KnowledgeImportInput):

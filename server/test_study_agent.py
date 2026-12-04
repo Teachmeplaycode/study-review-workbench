@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from server.ai_import import AiImportService, AiSettingsInput
 from server.answer_assist import AssistInput, clean_output, redact, secrets_for
+from server.exercise_search import EXERCISE_PROMPT
 from server.main import app
 from server.study_agent import KNOWLEDGE_PROMPT, LINK_PROMPT, QUESTION_PROMPT, FROM_QUESTIONS_PROMPT, chunk_material, generate_questions, merge_points, parse_points, resolve_title_links
 
@@ -109,6 +110,69 @@ def test_material_generation_accepts_vocabulary_with_original_knowledge_links():
     assert result['answerSource'] == 'ai'
     assert result['blankAnswers'] == [['discover']]
     assert result['knowledgeIds'] == ['vocab_point']
+
+
+@pytest.mark.parametrize("search_status", [200, 429])
+def test_material_search_imports_web_exercises_and_fills_gaps_from_notes(tmp_path, search_status):
+    async def run():
+        queries = []
+        stem = "归一化后的区间是什么？"
+        private_text = "这段上传资料的原文不会作为搜索词。"
+        web_item = {
+            "type": "choice", "stem": stem, "options": ["A. [-1,1]", "B. [0,1]"], "answer": "B",
+            "answerEvidence": "参考答案：B", "sourceIndex": 1, "knowledgeIds": ["k1"],
+        }
+        generated = {
+            "type": "choice", "stem": "标准化使用哪些统计量？", "options": ["A. 均值和标准差", "B. 中位数和极差"],
+            "answer": "A", "knowledgeIds": ["k2"],
+        }
+
+        def handler(request):
+            payload = json.loads(request.content)
+            if request.url.path == "/v1/tools/search":
+                assert payload["count"] == 3 and payload["need_content"] is True
+                assert private_text not in payload["query"]
+                queries.append(payload["query"])
+                if search_status == 429:
+                    return httpx.Response(429, json={"error": {"message": "rate limited"}})
+                return httpx.Response(200, json={"results": [{
+                    "title": "数据预处理练习", "url": "https://example.org/scaling",
+                    "content": f"{stem}\nA. [-1,1]\nB. [0,1]\n参考答案：B",
+                }]})
+            system = payload["messages"][0]["content"]
+            if system == EXERCISE_PROMPT:
+                data = json.loads(payload["messages"][1]["content"][0]["text"])
+                assert len(data["pages"]) == 1
+                assert "url" not in data["pages"][0]
+                content = {"questions": [web_item], "hasMore": False}
+            elif system == QUESTION_PROMPT:
+                items = [web_item, generated] if search_status == 200 else [generated]
+                content = {"questions": items, "hasMore": False}
+            else:
+                content = reply(system, "")
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(content)}}]})
+
+        service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(handler))
+        service.save_settings(AiSettingsInput(apiKey="mock-test-key"))
+        job = await service.create_job("数据预处理.txt", private_text, "material",
+                                       {"types": ["choice"], "perPoint": 1, "search": True})
+        await service.tasks[job["id"]]
+        done = service.get_job(job["id"])
+        assert done["status"] == "complete", done["error"]
+        result = done["result"]
+        assert len(queries) == 2 and all("练习题" in query for query in queries)
+        assert [q["stem"] for q in result["questions"]] == ([stem, generated["stem"]] if search_status == 200 else [generated["stem"]])
+        assert "reference" not in result["questions"][-1]
+        if search_status == 200:
+            extracted = result["questions"][0]
+            assert extracted["reference"] == {"title": "数据预处理练习", "url": "https://example.org/scaling"}
+            assert extracted["answerSource"] == "source"
+            assert extracted["knowledgeIds"] == [result["knowledge"][0]["id"]]
+            assert "收录了 1 道" in result["importWarnings"][0]
+        else:
+            assert any("未完成" in warning for warning in result["importWarnings"])
+
+    asyncio.run(run())
 
 
 def test_material_import_preserves_selected_questions_when_other_rows_are_invalid(tmp_path):

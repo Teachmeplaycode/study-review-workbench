@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Check, ChevronDown, RotateCcw, Swords, Trash2, Undo2 } from 'lucide-vue-next'
 import { useReviewStore } from '../stores/review'
+import QuestionReferenceLink from '../components/QuestionReferenceLink.vue'
 import { MISTAKE_REASONS, RESOLVE_STREAK } from '../services/mistakes/mistakeBook'
 import { isChoiceQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import type { MistakeEntry, MistakeReason, ParsedQuestion, QuestionType } from '../types'
@@ -203,6 +204,7 @@ function resetFilters() {
             <summary>解析 <ChevronDown :size="14" /></summary>
             <p>{{ question(entry).explanation }}</p>
           </details>
+          <QuestionReferenceLink v-if="question(entry).reference" :source="question(entry).reference!" />
 
           <div class="mistake-card__reason">
             <span class="section-label">错因</span>

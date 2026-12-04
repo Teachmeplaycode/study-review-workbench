@@ -4,6 +4,7 @@ import { ChevronDown, Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 
 import { QUESTION_TYPES, type ParsedQuestion, type QuestionOption, type QuestionType } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import QuestionVisualImage from './QuestionVisualImage.vue'
+import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import CodeTestEditor from './CodeTestEditor.vue'
 
 const props = defineProps<{
@@ -132,6 +133,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <small class="muted">{{ question.type === 'passage_cloze' ? '每行对应一个空，备选答案用 | 分隔。' : '多个等价答案用 | 分隔。' }}</small>
       </label>
       <label class="field"><span>解析 {{ question.answerSource === 'ai' ? '· AI 生成答案' : '' }}</span><textarea :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" /></label>
+      <QuestionReferenceLink v-if="question.reference" :source="question.reference" />
       <CodeTestEditor v-if="question.type === 'code'" :question="question" @update="emit('patch', question.id, { programming: $event })" />
     </template>
 

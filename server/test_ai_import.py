@@ -257,3 +257,57 @@ def test_http_api_rejects_missing_credentials_and_unsupported_files(tmp_path):
         assert client.post('/api/ai/imports', files={'file': ('file.exe', b'test')}).status_code == 415
         assert client.post('/api/ai/imports', files={'file': ('test.txt', b'question')}).status_code == 400
         assert not client.get('/api/ai/settings').json()['hasApiKey']
+
+
+@pytest.mark.parametrize(('route', 'opt_in', 'provider', 'expects_search'), [
+    ('file', True, 'deepseek', True),
+    ('text', True, 'deepseek', True),
+    ('file', False, 'deepseek', False),
+    ('file', True, 'openai', False),
+])
+def test_material_import_passes_opt_in_search_to_generation(tmp_path, monkeypatch, route, opt_in, provider, expects_search):
+    from server import study_agent, web_check
+
+    searches = []
+
+    def handler(request):
+        assert request.url.path == '/chat/completions'
+        return response_for({'points': [{'title': '支持向量机', 'summary': '最大间隔分类。'}], 'hasMore': False})
+
+    async def search(client, settings, query, *, count, content_limit):
+        assert settings['provider'] == 'deepseek' and not settings['webSearch']
+        assert (count, content_limit) == (3, 3000)
+        searches.append(query)
+        return [{'url': 'https://example.com/exercises'}]
+
+    async def generate_questions(chat, points, per_point, types, progress, *, search_exercises=None):
+        if search_exercises:
+            assert await search_exercises(points[0]['title']) == [{'url': 'https://example.com/exercises'}]
+        return [], []
+
+    monkeypatch.setattr(web_check, 'search', search)
+    monkeypatch.setattr(study_agent, 'generate_questions', generate_questions)
+    service = AiImportService(tmp_path / 'ai.sqlite', transport=httpx.MockTransport(handler))
+    service.save_settings(AiSettingsInput(provider=provider, apiKey='mock-test-key', webSearch=False))
+    app = FastAPI()
+    app.include_router(create_ai_router(service))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            if route == 'file':
+                data = {'mode': 'material', **({'search': 'true'} if opt_in else {})}
+                response = await client.post('/api/ai/imports', files={'file': ('notes.txt', '最大间隔分类。')}, data=data)
+            else:
+                response = await client.post('/api/ai/imports/text', json={'mode': 'material', 'text': '最大间隔分类。', 'search': opt_in})
+            assert response.status_code == 202
+            job_id = response.json()['id']
+            task = service.tasks.get(job_id)
+            if task:
+                await task
+            completed = (await client.get(f'/api/ai/imports/{job_id}')).json()
+            assert completed['status'] == 'complete', completed['error']
+            assert completed['result']['knowledge'][0]['title'] == '支持向量机'
+            assert any('联网找题需要配置 DeepSeek' in warning for warning in completed['result'].get('importWarnings', [])) == (opt_in and not expects_search)
+
+    asyncio.run(run())
+    assert searches == (['支持向量机'] if expects_search else [])
