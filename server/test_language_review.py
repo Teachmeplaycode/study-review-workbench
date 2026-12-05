@@ -170,7 +170,7 @@ def test_calculation_sends_question_and_answer_photos_directly_to_cloud(visual_p
         assert original_part == {"type": "image_url", "image_url": {"url": original}}
         assert student_part == {"type": "image_url", "image_url": {"url": student}}
         content = json.dumps({"score": 65, "summary": "列式正确，最后一步计算有误。", "referenceAnswer": "3×5=15",
-                              "issues": [{"original": "", "suggestion": "将结果改为 15。", "reason": "笔迹第三行的乘积应为 15。"}]})
+                              "issues": [{"original": "3×5=16", "suggestion": "将结果改为 15。", "reason": "笔迹第三行的乘积应为 15。"}]})
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
     make_client = httpx.AsyncClient
@@ -182,7 +182,7 @@ def test_calculation_sends_question_and_answer_photos_directly_to_cloud(visual_p
         })
     assert response.status_code == 200
     assert response.json()["score"] == 65 and response.json()["model"] == "deepseek-flash"
-    assert response.json()["issues"][0]["reason"] == "笔迹第三行的乘积应为 15。"
+    assert response.json()["issues"] == [{"original": "", "suggestion": "将结果改为 15。", "reason": "笔迹第三行的乘积应为 15。"}]
 
 
 def test_typed_proof_uses_vision_model_override_and_rubric(visual_provider, monkeypatch):

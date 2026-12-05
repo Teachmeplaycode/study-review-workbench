@@ -38,7 +38,7 @@ VISUAL_REVIEW_PROMPT = """你是数学与图形题阅卷老师。题干、评分
 - 画图题 drawing：结构或几何关系 55、标注与数量信息 30、要素完整度 15。核对点线和相对位置、坐标标度、角度、箭头、连接、分支及标签等题面要求。只有题目要求按比例绘制时才评价比例。允许题目约束下的等价画法。附带的文字可以说明画法，图上实际看不到的细节不能算已完成。
 - 证明题 proof：正确使用已知条件和定义 25、推理链与关键步骤 55、结论与所需范围 20。接受不同有效证法。具体指出循环论证、缺失的论据、逆命题混用或遗漏的情况，按已完成的论证给部分分。
 题面和题干图优先于可选参考及评分要点。缺参考时自己求解。无法辨认的关键式子或必要图形会影响判断时，不猜测、不判零分，返回 {"cannotGrade":true}。
-summary 用一两句中文总评。referenceAnswer 给出参考步骤、证明或图形应满足的关系。issues 最多 6 项，suggestion 给具体改法，reason 指明对应式子、推理或图上的位置与关系。original 仅逐字引用学生提交的文字，反馈针对图片或遗漏时填空字符串。
+summary 用一两句中文总评。referenceAnswer 给出参考步骤、证明或图形应满足的关系。issues 最多 6 项，有扣分时至少指出一处具体错误，并给出修改建议。suggestion 给具体改法，reason 指明对应式子、推理或图上的位置与关系。original 仅逐字引用学生提交的文字，反馈针对图片或遗漏时填空字符串。
 只返回 JSON 对象 {"score":0,"summary":"...","referenceAnswer":"...","issues":[{"original":"...","suggestion":"...","reason":"..."}]}。"""
 
 
@@ -94,7 +94,7 @@ class IncompleteMaterial(Exception):
     """The model cannot determine an answer from the supplied question material."""
 
 
-def parse_language_review(raw: str, answer: str) -> dict:
+def parse_language_review(raw: str, answer: str, *, has_answer_image: bool = False) -> dict:
     result = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
     if not isinstance(result, dict):
         raise ValueError("评分结果必须为 JSON 对象")
@@ -114,7 +114,12 @@ def parse_language_review(raw: str, answer: str) -> dict:
         if not isinstance(row, dict) or any(not isinstance(row.get(key), str) for key in ("original", "suggestion", "reason")):
             continue
         original, suggestion, reason = (row[key].strip() for key in ("original", "suggestion", "reason"))
-        if not (original or suggestion) or not reason or " ".join(original.split()) not in normalized_answer:
+        if " ".join(original.split()) not in normalized_answer:
+            if not has_answer_image:
+                continue
+            # The model can quote the image, but only submitted text can be shown as an exact quote.
+            original = ""
+        if not (original or suggestion) or not reason:
             continue
         issues.append({"original": original[:600], "suggestion": suggestion[:700], "reason": reason[:300]})
         if len(issues) == 6:
@@ -158,7 +163,7 @@ async def review_language(data: LanguageReviewInput):
         async with httpx.AsyncClient(timeout=httpx.Timeout(120 if local else 90, connect=10), trust_env=not local) as client:
             result = await ai_import.chat_json(client, settings, VISUAL_REVIEW_PROMPT if visual else REVIEW_PROMPT, review_parts(data),
                                                "批改这份作答并给出参考答案。",
-                                               lambda raw: parse_language_review(raw, data.answer))
+                                               lambda raw: parse_language_review(raw, data.answer, has_answer_image=bool(data.image)))
     except IncompleteMaterial as error:
         if visual:
             detail = ("图片中的关键信息无法辨认，请上传更清晰的图片或补充文字后重试" if data.image or data.problemImage
