@@ -176,7 +176,7 @@ def test_inline_citations_are_collected():
 def test_all_ai_roles_inherit_default_deepseek_model(tmp_path):
     settings = SettingsStore(tmp_path / "s.sqlite").get()
     assert settings["provider"] == "deepseek" and settings["model"] == "deepseek-flash"
-    assert all(settings[key] == "api" for key in ("generator", "assistProvider", "completionProvider", "typeReviewProvider", "codeReviewer"))
+    assert all(settings[key] == "api" for key in ("generator", "assistProvider", "completionProvider", "typeReviewProvider", "codeReviewer", "visionReviewer"))
     assert all(settings[key] == "" for key in ("assistApiModel", "completionApiModel", "typeReviewApiModel", "reviewApiModel", "visionReviewApiModel"))
     assert settings["codeReviewModel"] == "qwen3.5:9b"
 
@@ -185,7 +185,10 @@ def test_model_role_override_can_be_set_and_cleared_independently(tmp_path):
     from server.settings_store import role_model_settings
 
     store = SettingsStore(tmp_path / "s.sqlite")
-    store.save({"assistApiModel": "deepseek-v4-pro", "completionProvider": "ollama", "visionReviewApiModel": "visual-model"})
+    store.save({
+        "assistApiModel": "deepseek-v4-pro", "completionProvider": "ollama", "visionReviewApiModel": "visual-model",
+        "visionReviewer": "ollama", "visionReviewModel": "qwen3-vl:4b",
+    })
     settings = store.get(secret=True)
     cloud, model = role_model_settings(settings, "assistProvider", "assistApiModel", "assistModel")
     local, local_model = role_model_settings(settings, "completionProvider", "completionApiModel", "completionModel")
@@ -193,4 +196,5 @@ def test_model_role_override_can_be_set_and_cleared_independently(tmp_path):
     assert local["generator"] == "ollama" and local_model == settings["completionModel"]
     assert store.save({"assistApiModel": ""})["assistApiModel"] == ""
     assert store.get()["visionReviewApiModel"] == "visual-model"
+    assert store.get()["visionReviewer"] == "ollama" and store.get()["visionReviewModel"] == "qwen3-vl:4b"
     assert store.save({"visionReviewApiModel": ""})["visionReviewApiModel"] == ""

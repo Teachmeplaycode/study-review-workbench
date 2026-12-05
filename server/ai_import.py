@@ -106,6 +106,8 @@ class AiSettingsInput(BaseModel):
     codeReviewer: Optional[str] = None
     codeReviewModel: Optional[str] = Field(default=None, max_length=120)
     reviewApiModel: Optional[str] = Field(default=None, max_length=120)
+    visionReviewer: Optional[str] = None
+    visionReviewModel: Optional[str] = Field(default=None, max_length=120)
     visionReviewApiModel: Optional[str] = Field(default=None, max_length=120)
     autoImports: Optional[bool] = None
 
@@ -450,21 +452,31 @@ class AiImportService:
         return await chat_json(client, settings, system, parts, instruction, parse)
 
 
-async def chat_json(client, settings, system, parts, instruction, parse):
+async def chat_json(client, settings, system, parts, instruction, parse, *, local_vision_schema=None):
     """One JSON request with a single self-repair retry, against the cloud API or local Ollama."""
     local = settings["generator"] == "ollama"
     if local:
-        if any(part.get("type") != "text" for part in parts):
-            raise ValueError("本地模型只能读取文字资料，扫描件和图片请改用云端 API")
-        text = "\n\n".join(part["text"] for part in parts)
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": f"{text}\n\n{instruction}"}]
+        text, images = [], []
+        for part in parts:
+            if part.get("type") == "text":
+                text.append(part["text"])
+            elif local_vision_schema and part.get("type") == "image_url":
+                images.append(part["image_url"]["url"].split(",", 1)[1])
+                text.append(f"（随请求附图 {len(images)}）")
+            else:
+                raise ValueError("本地模型只能读取文字资料，扫描件和图片请改用云端 API")
+        message = {"role": "user", "content": "\n\n".join([*text, instruction])}
+        if images:
+            message["images"] = images
+        messages = [{"role": "system", "content": system}, message]
     else:
         messages = [{"role": "system", "content": system}, {"role": "user", "content": [*parts, {"type": "text", "text": instruction}]}]
     for attempt in range(2):
         if local:
             response = await client.post(settings["ollamaUrl"] + "/api/chat", json={
-                "model": settings["ollamaModel"], "messages": messages, "stream": False, "think": False, "format": "json",
-                "keep_alive": "5m", "options": {"num_ctx": 16384, "num_predict": 8192, "temperature": 0.2},
+                "model": settings["ollamaModel"], "messages": messages, "stream": False, "think": False,
+                "format": local_vision_schema or "json", "keep_alive": "5m",
+                "options": {"num_ctx": 16384, "num_predict": 1500 if local_vision_schema else 8192, "temperature": 0.2},
             })
             if response.status_code == 404:
                 raise ValueError(f"本地模型 {settings['ollamaModel']} 未安装，请运行 ollama pull {settings['ollamaModel']}")

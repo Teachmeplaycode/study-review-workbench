@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from . import ai_import
 from .code_review import reviewer_settings
-from .settings_store import default_store
+from .settings_store import default_store, role_model_settings
 
 router = APIRouter(prefix="/api/language")
 VISUAL_TYPES = {"calculation", "drawing", "proof"}
@@ -40,6 +40,27 @@ VISUAL_REVIEW_PROMPT = """你是数学与图形题阅卷老师。题干、评分
 题面和题干图优先于可选参考及评分要点。缺参考时自己求解。无法辨认的关键式子或必要图形会影响判断时，不猜测、不判零分，返回 {"cannotGrade":true}。
 summary 用一两句中文总评。referenceAnswer 给出参考步骤、证明或图形应满足的关系。issues 最多 6 项，有扣分时至少指出一处具体错误，并给出修改建议。suggestion 给具体改法，reason 指明对应式子、推理或图上的位置与关系。original 仅逐字引用学生提交的文字，反馈针对图片或遗漏时填空字符串。
 只返回 JSON 对象 {"score":0,"summary":"...","referenceAnswer":"...","issues":[{"original":"...","suggestion":"...","reason":"..."}]}。"""
+
+LOCAL_VISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "cannotGrade": {"type": "boolean"},
+        "score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "summary": {"type": "string"},
+        "referenceAnswer": {"type": "string"},
+        "issues": {
+            "type": "array", "maxItems": 6,
+            "items": {
+                "type": "object",
+                "properties": {key: {"type": "string"} for key in ("original", "suggestion", "reason")},
+                "required": ["original", "suggestion", "reason"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["cannotGrade", "score", "summary", "referenceAnswer", "issues"],
+    "additionalProperties": False,
+}
 
 
 class LanguageReviewInput(BaseModel):
@@ -129,12 +150,24 @@ def parse_language_review(raw: str, answer: str, *, has_answer_image: bool = Fal
 
 def vision_reviewer_settings() -> tuple[dict, str]:
     settings = default_store().get(secret=True)
+    if settings.get("visionReviewer") == "ollama":
+        return role_model_settings(settings, "visionReviewer", "visionReviewApiModel", "visionReviewModel")
     if not settings["apiKey"]:
         raise HTTPException(400, "请在设置里填写云端 API Key，以使用视觉模型判分")
     model = settings.get("visionReviewApiModel") or ("deepseek-flash" if settings["provider"] == "deepseek" else "")
     if not model:
         raise HTTPException(400, "请在设置里为当前云端 API 选择支持图像输入的视觉判分模型")
     return {**settings, "generator": "api", "model": model}, model
+
+
+async def check_local_vision_model(client: httpx.AsyncClient, url: str, model: str):
+    response = await client.post(url + "/api/show", json={"model": model}, timeout=8)
+    if response.status_code == 404:
+        raise HTTPException(422, f"本地视觉模型 {model} 尚未下载，请在「本地 Ollama」下载或换用已安装的模型")
+    response.raise_for_status()
+    capabilities = response.json().get("capabilities")
+    if isinstance(capabilities, list) and "vision" not in capabilities:
+        raise HTTPException(422, f"{model} 不支持图像输入，请在「用途分配」为视觉判题选择视觉模型")
 
 
 def review_parts(data: LanguageReviewInput) -> list[dict]:
@@ -161,9 +194,20 @@ async def review_language(data: LanguageReviewInput):
     local = settings["generator"] == "ollama"
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(120 if local else 90, connect=10), trust_env=not local) as client:
+            options = {}
+            instruction = "批改这份作答并给出参考答案。"
+            if visual and local:
+                await check_local_vision_model(client, settings["ollamaUrl"], model)
+                options["local_vision_schema"] = LOCAL_VISION_SCHEMA
+                instruction += (
+                    "先按各项评分依据分别核对，score 填各项实际得分之和。"
+                    "最终结果出错时，已经正确完成的计算过程仍得相应步骤分。"
+                    "按 JSON 格式返回全部字段。可判时 cannotGrade 为 false。无法判分时 cannotGrade 为 true，其余字段可填零或留空。"
+                )
             result = await ai_import.chat_json(client, settings, VISUAL_REVIEW_PROMPT if visual else REVIEW_PROMPT, review_parts(data),
-                                               "批改这份作答并给出参考答案。",
-                                               lambda raw: parse_language_review(raw, data.answer, has_answer_image=bool(data.image)))
+                                               instruction,
+                                               lambda raw: parse_language_review(raw, data.answer, has_answer_image=bool(data.image)),
+                                               **options)
     except IncompleteMaterial as error:
         if visual:
             detail = ("图片中的关键信息无法辨认，请上传更清晰的图片或补充文字后重试" if data.image or data.problemImage
@@ -181,7 +225,8 @@ async def review_language(data: LanguageReviewInput):
         raise HTTPException(502, "AI 判分结果格式有误，请稍后重试") from error
     except (ValueError, TypeError, AttributeError) as error:
         if visual:
-            raise HTTPException(502, "视觉模型没有完成判分，请检查云端 API 和视觉模型设置后重试") from error
+            flow = "本地 Ollama" if local else "云端 API"
+            raise HTTPException(502, f"视觉模型没有完成判分，请检查{flow}的视觉模型设置后重试") from error
         detail = str(error)
         if settings.get("apiKey"):
             detail = detail.replace(settings["apiKey"], "[已隐藏]")

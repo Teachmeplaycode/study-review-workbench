@@ -18,8 +18,10 @@ from .ocr_core import RUNTIME_ROOT
 
 PROVIDERS = {"deepseek", "openai"}
 GENERATORS = {"api", "ollama"}
-ROLE_PROVIDERS = ("generator", "assistProvider", "completionProvider", "typeReviewProvider", "codeReviewer")
+ROLE_PROVIDERS = ("generator", "assistProvider", "completionProvider", "typeReviewProvider", "codeReviewer", "visionReviewer")
 API_MODEL_OVERRIDES = ("assistApiModel", "completionApiModel", "typeReviewApiModel", "reviewApiModel", "visionReviewApiModel")
+MODEL_FIELDS = ("model", "ollamaModel", "assistModel", "typeReviewModel", "completionModel",
+                "codeReviewModel", "visionReviewModel", *API_MODEL_OVERRIDES)
 MODEL_PATTERN = re.compile(r"^[\w./:@+-]{1,120}$")
 URL_PATTERN = re.compile(r"^https?://[^\s/$.?#][^\s]*$")
 
@@ -42,6 +44,7 @@ def defaults() -> dict:
         "reasoningEffort": "none",
         "webSearch": False,
         "codeReviewModel": "qwen3.5:9b",
+        "visionReviewModel": "qwen3.5:9b",
         # Exam answers are handwritten without imports; add the ones the code needs when running it.
         "autoImports": True,
     }
@@ -83,7 +86,7 @@ class SettingsStore:
             clean["generator"] = "api"
         if any(key in clean and clean[key] not in GENERATORS for key in ROLE_PROVIDERS):
             raise ValueError("模型来源只能是云端 API 或本地 Ollama")
-        for key in ("model", "ollamaModel", "assistModel", "typeReviewModel", "completionModel", "codeReviewModel", *API_MODEL_OVERRIDES):
+        for key in MODEL_FIELDS:
             if key in clean:
                 clean[key] = str(clean[key]).strip()
                 if key in API_MODEL_OVERRIDES and not clean[key]:

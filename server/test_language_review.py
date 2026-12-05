@@ -219,6 +219,59 @@ def test_unreadable_drawing_returns_error_without_a_score(visual_provider, monke
     assert "score" not in response.json()
 
 
+def test_local_visual_grading_sends_ordered_original_images_without_cloud_key(visual_provider, monkeypatch):
+    visual_provider.update(apiKey="", visionReviewer="ollama", visionReviewModel="qwen3-vl:8b", ollamaUrl="http://127.0.0.1:11434")
+    problem, answer = image_data_url("PNG"), image_data_url("JPEG")
+    paths = []
+
+    def provider(request):
+        assert request.url.host == "127.0.0.1"
+        assert "Authorization" not in request.headers
+        body = json.loads(request.content)
+        paths.append(request.url.path)
+        assert body["model"] == "qwen3-vl:8b"
+        if request.url.path == "/api/show":
+            return httpx.Response(200, json={"capabilities": ["completion", "vision"]})
+        message = body["messages"][1]
+        assert "题干原图\n\n（随请求附图 1）" in message["content"]
+        assert "学生作答图\n\n（随请求附图 2）" in message["content"]
+        assert message["images"] == [problem.split(",", 1)[1], answer.split(",", 1)[1]]
+        assert body["format"] == language_review.LOCAL_VISION_SCHEMA and body["stream"] is False
+        return httpx.Response(200, json={"message": {"content": '{"score":60,"summary":"结果有误","referenceAnswer":"参考步骤","issues":[]}'}})
+
+    make_client = httpx.AsyncClient
+    transport = httpx.MockTransport(provider)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: make_client(transport=transport, **kwargs))
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={
+            "type": "calculation", "stem": "求图中几何图形的面积", "problemImage": problem, "image": answer,
+        })
+    assert paths == ["/api/show", "/api/chat"]
+    assert response.status_code == 200 and response.json()["model"] == "qwen3-vl:8b"
+
+
+@pytest.mark.parametrize("status_code,payload,expected", [
+    (404, {"error": "not found"}, "尚未下载"),
+    (200, {"capabilities": ["completion"]}, "不支持图像输入"),
+])
+def test_unsuitable_local_vision_model_keeps_photos_off_cloud(visual_provider, monkeypatch, status_code, payload, expected):
+    visual_provider.update(visionReviewer="ollama", visionReviewModel="local-test", ollamaUrl="http://127.0.0.1:11434")
+
+    def provider(request):
+        assert request.url.host == "127.0.0.1" and request.url.path == "/api/show"
+        assert "image" not in json.loads(request.content)
+        return httpx.Response(status_code, json=payload)
+
+    make_client = httpx.AsyncClient
+    transport = httpx.MockTransport(provider)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: make_client(transport=transport, **kwargs))
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={
+            "type": "proof", "stem": "证明引理", "image": image_data_url("PNG"),
+        })
+    assert response.status_code == 422 and expected in response.json()["detail"]
+
+
 def test_vision_review_without_cloud_key_never_uses_the_ollama_grader(visual_provider, monkeypatch):
     visual_provider["apiKey"] = ""
 

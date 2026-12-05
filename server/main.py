@@ -15,6 +15,7 @@ from .code_completion import router as code_completion_router
 from .answer_assist import router as answer_assist_router
 from .code_review import router as code_review_router
 from .language_review import router as language_review_router
+from .local_models import create_local_models_router
 
 
 configure_d_drive_runtime()
@@ -29,6 +30,7 @@ app.include_router(code_completion_router)
 app.include_router(answer_assist_router)
 app.include_router(code_review_router)
 app.include_router(language_review_router)
+app.include_router(create_local_models_router())
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,

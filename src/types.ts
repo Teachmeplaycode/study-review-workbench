@@ -323,6 +323,8 @@ export type AiSettings = {
   codeReviewer: 'api' | 'ollama'
   codeReviewModel: string
   reviewApiModel: string
+  visionReviewer: 'api' | 'ollama'
+  visionReviewModel: string
   visionReviewApiModel: string
   /** Handwritten-exam mode: run code without imports by adding the ones it uses. */
   autoImports: boolean

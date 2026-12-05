@@ -7,6 +7,9 @@ import type { AiSettings, ApiTestResult, JudgeEnvironment, OllamaStatus } from '
 import { buildJudgeEnvironment, fetchJudgeEnvironment } from '../services/judge/codeReview'
 import type { QuizNavStyle } from '../services/db/uiPrefs'
 import type { SettingsTab } from '../stores/reviewState'
+import { formatModelSize, isManagedOllamaUrl, LOCAL_OLLAMA_URL } from '../services/models/localModels'
+import type { ModelRecommendation, ModelRoleId } from '../services/models/localModels'
+import LocalModelSetup from './LocalModelSetup.vue'
 
 const store = useReviewStore()
 
@@ -35,9 +38,9 @@ const navOptions: { id: QuizNavStyle; label: string; text: string; preview: stri
 ]
 
 type ModelRole = {
-  source: 'generator' | 'codeReviewer' | 'assistProvider' | 'completionProvider' | 'typeReviewProvider'
-  localModel: 'ollamaModel' | 'codeReviewModel' | 'assistModel' | 'completionModel' | 'typeReviewModel'
-  apiModel?: 'reviewApiModel' | 'assistApiModel' | 'completionApiModel' | 'typeReviewApiModel'
+  source: ModelRoleId
+  localModel: 'ollamaModel' | 'codeReviewModel' | 'assistModel' | 'completionModel' | 'typeReviewModel' | 'visionReviewModel'
+  apiModel?: 'reviewApiModel' | 'assistApiModel' | 'completionApiModel' | 'typeReviewApiModel' | 'visionReviewApiModel'
   label: string
   description: string
 }
@@ -45,10 +48,12 @@ type ModelRole = {
 const modelRoles: ModelRole[] = [
   { source: 'generator', localModel: 'ollamaModel', label: '资料整理与出题', description: '提炼知识点、整理题库和生成练习' },
   { source: 'codeReviewer', localModel: 'codeReviewModel', apiModel: 'reviewApiModel', label: 'AI 判题', description: '评判编程、简答、翻译、写作和开放阅读' },
+  { source: 'visionReviewer', localModel: 'visionReviewModel', apiModel: 'visionReviewApiModel', label: '视觉判题', description: '评判计算题、作图题和证明题，支持手写照片与画板作答' },
   { source: 'assistProvider', localModel: 'assistModel', apiModel: 'assistApiModel', label: '作答提示与背诵比对', description: '提示作答思路、续写和检查背诵遗漏' },
   { source: 'completionProvider', localModel: 'completionModel', apiModel: 'completionApiModel', label: '编程补全', description: '在代码编辑器中提供补全建议' },
   { source: 'typeReviewProvider', localModel: 'typeReviewModel', apiModel: 'typeReviewApiModel', label: '题型复核', description: '导入题库时标记需要确认的题型' },
 ]
+const roleLabels = Object.fromEntries(modelRoles.map((role) => [role.source, role.label])) as Record<ModelRoleId, string>
 
 const env = ref<JudgeEnvironment | null>(null)
 const envLoading = ref(false)
@@ -90,6 +95,8 @@ const apiTest = ref<ApiTestResult | null>(null)
 const apiTesting = ref(false)
 const ollamaCheck = ref<{ url: string; status: OllamaStatus } | null>(null)
 const ollamaChecking = ref(false)
+const modelCatalog = ref<ModelRecommendation[]>([])
+let ollamaRequestVersion = 0
 
 const activePreset = computed(() => presets.find((preset) => preset.baseUrl === draft.value?.baseUrl)?.id ?? 'custom')
 const dirty = computed(() => Boolean(apiKey.value.trim()) || JSON.stringify(draft.value) !== JSON.stringify(saved.value))
@@ -130,13 +137,36 @@ function usedBy(name: string) {
   return modelRoles.filter((role) =>
     settings[role.source] === 'ollama'
     && settings[role.localModel] === name
-    && (role.source !== 'typeReviewProvider' || settings.localTypeReview)
-    && (role.source !== 'assistProvider' || store.assist.enabled),
+    && (role.source !== 'typeReviewProvider' || settings.localTypeReview),
   ).map((role) => role.label)
 }
 
-function formatSize(bytes: number) {
-  return bytes > 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`
+function rolesFor(model: string) {
+  const entry = modelCatalog.value.find((item) => item.model === model)
+  return entry ? modelRoles.filter((role) => entry.roles.includes(role.source)) : modelRoles
+}
+
+function assignModel(model: string, event: Event) {
+  const select = event.target as HTMLSelectElement
+  const role = rolesFor(model).find((item) => item.source === select.value)
+  select.value = ''
+  if (!draft.value || !role || !installed.value.has(model)) return
+  draft.value[role.source] = 'ollama'
+  draft.value[role.localModel] = model
+  if (role.source === 'typeReviewProvider') draft.value.localTypeReview = true
+}
+
+function useLocalAddress() {
+  if (!draft.value) return
+  draft.value.ollamaUrl = LOCAL_OLLAMA_URL
+  void checkOllama()
+}
+
+function apiModelPlaceholder(role: ModelRole) {
+  if (role.source === 'visionReviewer') {
+    return draft.value?.provider === 'deepseek' ? '默认 · deepseek-flash' : '填写支持图像输入的模型 ID'
+  }
+  return `默认 · ${draft.value?.model || '未设置'}`
 }
 
 async function load() {
@@ -185,14 +215,16 @@ async function testApi() {
 
 async function checkOllama() {
   const url = draft.value?.ollamaUrl
-  if (!url || ollamaChecking.value) return
+  if (!url) return
+  const version = ++ollamaRequestVersion
   ollamaChecking.value = true
   try {
-    ollamaCheck.value = { url, status: await aiRequest<OllamaStatus>(`/ollama?url=${encodeURIComponent(url)}`) }
+    const status = await aiRequest<OllamaStatus>(`/ollama?url=${encodeURIComponent(url)}`)
+    if (version === ollamaRequestVersion) ollamaCheck.value = { url, status }
   } catch (cause) {
-    ollamaCheck.value = { url, status: { available: false, url, models: [], error: cause instanceof Error ? cause.message : '检测失败' } }
+    if (version === ollamaRequestVersion) ollamaCheck.value = { url, status: { available: false, url, models: [], error: cause instanceof Error ? cause.message : '检测失败' } }
   } finally {
-    ollamaChecking.value = false
+    if (version === ollamaRequestVersion) ollamaChecking.value = false
   }
 }
 
@@ -383,40 +415,51 @@ onBeforeUnmount(() => {
           <template v-else-if="store.settingsTab === 'ollama'">
             <header class="settings-head">
               <h3>本地 Ollama</h3>
-              <p class="muted">已有本地模型时，可在「用途分配」里选择哪些功能使用 Ollama。</p>
+              <p class="muted">在这里安装环境、下载模型，并把已下载的模型分配给需要的功能。</p>
             </header>
-            <label class="settings-field">
-              <span class="settings-label">地址</span>
+
+            <LocalModelSetup
+              :managed="isManagedOllamaUrl(draft.ollamaUrl)"
+              :installed="installed"
+              :role-labels="roleLabels"
+              @catalog="modelCatalog = $event"
+              @refresh-models="checkOllama"
+              @use-local-address="useLocalAddress"
+            >
+              <template #installed>
+                <section v-if="ollama?.available && ollama.models.length" class="installed-models" aria-labelledby="installed-model-title">
+                  <h4 id="installed-model-title">已下载的模型</h4>
+                  <ul>
+                    <li v-for="model in ollama.models" :key="model.name" class="installed-model">
+                      <div>
+                        <strong><code>{{ model.name }}</code></strong>
+                        <p class="muted small">{{ [model.parameterSize, formatModelSize(model.size)].filter(Boolean).join(' · ') }}</p>
+                        <div v-if="usedBy(model.name).length" class="chips">
+                          <span v-for="use in usedBy(model.name)" :key="use" class="chip chip--static">{{ use }}</span>
+                        </div>
+                      </div>
+                      <select :aria-label="`给 ${model.name} 分配用途`" @change="assignModel(model.name, $event)">
+                        <option value="">分配用途</option>
+                        <option v-for="role in rolesFor(model.name)" :key="role.source" :value="role.source">{{ role.label }}</option>
+                      </select>
+                    </li>
+                  </ul>
+                </section>
+                <p v-else-if="ollama?.error && !isManagedOllamaUrl(draft.ollamaUrl)" class="error-line" role="alert">{{ ollama.error }}</p>
+              </template>
+            </LocalModelSetup>
+
+            <details class="settings-address" :open="!isManagedOllamaUrl(draft.ollamaUrl) || undefined">
+              <summary>Ollama 服务地址</summary>
               <span class="input-row">
-                <input v-model.trim="draft.ollamaUrl" type="url" placeholder="http://127.0.0.1:11434" spellcheck="false" @keydown.enter.prevent="checkOllama" />
+                <input v-model.trim="draft.ollamaUrl" type="url" aria-label="Ollama 地址" :placeholder="LOCAL_OLLAMA_URL" spellcheck="false" @keydown.enter.prevent="checkOllama" />
                 <button type="button" class="btn-outline btn-sm" :disabled="ollamaChecking" @click="checkOllama">
                   <Loader2 v-if="ollamaChecking" :size="14" class="spin" /><RefreshCw v-else :size="14" /> 检测
                 </button>
               </span>
               <small class="muted">也可以填写已有 Ollama 服务的局域网地址。</small>
-            </label>
+            </details>
 
-            <div v-if="ollama" class="ollama-card" :class="{ ok: ollama.available }">
-              <p class="service-status" :class="ollama.available ? 'is-ok' : 'is-ollama-down'">
-                <i aria-hidden="true" />
-                <template v-if="ollama.available">运行中 · Ollama {{ ollama.version }} · {{ ollama.models.length }} 个模型 · {{ ollama.latencyMs }}ms</template>
-                <template v-else>{{ ollama.error }}</template>
-              </p>
-              <div v-if="ollama.models.length" class="model-table-scroll">
-                <table class="model-table">
-                  <thead><tr><th>模型</th><th>参数</th><th>大小</th><th>用于</th></tr></thead>
-                  <tbody>
-                    <tr v-for="model in ollama.models" :key="model.name">
-                      <td><code>{{ model.name }}</code></td>
-                      <td>{{ model.parameterSize || '—' }}</td>
-                      <td>{{ formatSize(model.size) }}</td>
-                      <td><span v-for="use in usedBy(model.name)" :key="use" class="chip chip--static">{{ use }}</span></td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <p v-else-if="ollama.available" class="muted small">这个 Ollama 服务没有检测到模型。</p>
-            </div>
           </template>
 
           <template v-else-if="store.settingsTab === 'judge'">
@@ -522,7 +565,7 @@ onBeforeUnmount(() => {
             <div class="settings-callout usage-summary">
               <div>
                 <strong>{{ draft.provider === 'deepseek' ? 'DeepSeek' : '云端 API' }} · {{ draft.model || '模型未设置' }}</strong>
-                <p>{{ saved?.hasApiKey ? '已保存 API Key。选用的本地模型不可用时，自动切回云端。' : '保存 API Key 后可启用云端模型。已有本地模型也可以单独使用。' }}</p>
+                <p>{{ saved?.hasApiKey ? '已保存 API Key。文本用途选用的本地模型不可用时，自动切回云端。' : '保存 API Key 后可启用云端模型。已有本地模型也可以单独使用。' }}</p>
               </div>
               <button type="button" class="btn-outline btn-sm" @click="store.settingsTab = 'api'">{{ saved?.hasApiKey ? '查看云端配置' : '配置 API Key' }}</button>
             </div>
@@ -550,33 +593,21 @@ onBeforeUnmount(() => {
                     </span>
                     <span v-else-if="ollamaChecking" class="model-state muted">检测中</span>
                   </label>
-                  <p v-if="saved?.hasApiKey && ollama && (!ollama.available || !installed.has(draft[role.localModel]))" class="muted small">
+                  <p v-if="role.source !== 'visionReviewer' && saved?.hasApiKey && ollama && (!ollama.available || !installed.has(draft[role.localModel]))" class="muted small">
                     云端备用模型 <code>{{ (role.apiModel && draft[role.apiModel]) || draft.model }}</code>
                   </p>
                   <p v-if="role.source === 'generator'" class="muted small">本地模型可整理 DOCX、Markdown、TXT 和有文字层的 PDF。</p>
                   <p v-if="role.source === 'completionProvider'" class="muted small">本地补全需使用支持 FIM 的代码模型。</p>
+                  <p v-if="role.source === 'visionReviewer'" class="muted small">请选择支持图像输入的模型。作答图片只发给配置的 Ollama 服务。</p>
                 </template>
                 <label v-else-if="role.apiModel" class="model-field usage-model">
-                  <span class="muted small">API 模型（可选）</span>
-                  <input v-model.trim="draft[role.apiModel]" list="api-models" spellcheck="false" :aria-label="role.label + '的 API 模型'" :placeholder="`默认 · ${draft.model || '未设置'}`" />
+                  <span class="muted small">{{ role.source === 'visionReviewer' ? '视觉判题模型' : 'API 模型（可选）' }}</span>
+                  <input v-model.trim="draft[role.apiModel]" list="api-models" spellcheck="false" maxlength="120" :aria-label="role.label + '的 API 模型'" :placeholder="apiModelPlaceholder(role)" />
                 </label>
                 <p v-else class="muted small">使用默认模型 <code>{{ draft.model || '未设置' }}</code>。</p>
               </template>
               <label v-if="role.source === 'assistProvider' && store.assist.enabled" class="check">
                 <input type="checkbox" :checked="store.assist.autoComplete" @change="store.setAssist({ autoComplete: ($event.target as HTMLInputElement).checked })" /> 写简答或作文时停顿片刻自动续写
-              </label>
-            </section>
-            <section class="usage usage-config" aria-label="视觉判题">
-              <div class="usage__head">
-                <div>
-                  <strong>视觉判题</strong>
-                  <p class="muted small">使用云端视觉模型评判计算题、作图题和证明题，支持手写照片与画板作答。</p>
-                </div>
-              </div>
-              <label class="model-field usage-model">
-                <span class="muted small">视觉判题模型</span>
-                <input v-model.trim="draft.visionReviewApiModel" list="api-models" spellcheck="false" maxlength="120"
-                  :placeholder="draft.provider === 'deepseek' ? '默认 · deepseek-flash' : '填写支持图像输入的模型 ID'" />
               </label>
             </section>
           </template>
@@ -629,8 +660,58 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.model-table-scroll {
-  overflow-x: auto;
+.settings-address > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-address .input-row {
+  margin-top: 8px;
+}
+
+.installed-models,
+.installed-models ul {
+  display: grid;
+  gap: 8px;
+}
+
+.installed-models h4,
+.installed-models p,
+.installed-models ul {
+  margin: 0;
+}
+
+.installed-models ul {
+  list-style: none;
+  padding: 0;
+}
+
+.installed-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.installed-model > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.installed-model .chips {
+  margin-top: 6px;
+}
+
+.installed-model select {
+  min-height: 34px;
+  width: auto;
+  max-width: 100%;
+  font-size: 12px;
 }
 
 @media (min-width: 721px) {
