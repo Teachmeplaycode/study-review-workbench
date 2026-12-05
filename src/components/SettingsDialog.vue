@@ -458,6 +458,10 @@ onBeforeUnmount(() => {
                 </button>
               </span>
               <small class="muted">也可以填写已有 Ollama 服务的局域网地址。</small>
+              <p v-if="ollama?.available" class="service-status is-ok">
+                <i aria-hidden="true" />已连接 · Ollama {{ ollama.version }} · {{ ollama.models.length }} 个模型
+                <template v-if="ollama.latencyMs !== undefined"> · {{ ollama.latencyMs }} ms</template>
+              </p>
             </details>
 
           </template>
