@@ -86,7 +86,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
     </header>
 
     <div v-if="question.suggestedType" class="type-review-note">
-      <small class="warning">本地复核建议：{{ visualQuestionTypeLabel({ type: question.suggestedType }) }}</small>
+      <small class="warning">AI 复核建议：{{ visualQuestionTypeLabel({ type: question.suggestedType }) }}</small>
       <button type="button" class="mini-command" @click="emit('patch', question.id, { suggestedType: undefined })">保留当前题型</button>
     </div>
 

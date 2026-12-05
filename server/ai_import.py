@@ -21,8 +21,8 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from .ocr_core import RUNTIME_ROOT
-from .question_type_review import QUESTION_TYPE_NAMES, classify_question
-from .settings_store import SettingsStore, api_status, ollama_status, set_default_store
+from .question_type_review import QUESTION_TYPE_NAMES, classify_question, question_type_data, SYSTEM_PROMPT as TYPE_REVIEW_PROMPT, parse_type_review
+from .settings_store import SettingsStore, api_status, ollama_status, resolve_role_model, set_default_store
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".docx"}
@@ -86,15 +86,22 @@ class AiSettingsInput(BaseModel):
     model: Optional[str] = Field(default=None, max_length=120)
     generator: Optional[str] = None
     localTypeReview: Optional[bool] = None
+    typeReviewProvider: Optional[str] = None
+    typeReviewApiModel: Optional[str] = Field(default=None, max_length=120)
     ollamaUrl: Optional[str] = Field(default=None, max_length=300)
     ollamaModel: Optional[str] = Field(default=None, max_length=120)
     assistModel: Optional[str] = Field(default=None, max_length=120)
+    assistProvider: Optional[str] = None
+    assistApiModel: Optional[str] = Field(default=None, max_length=120)
     typeReviewModel: Optional[str] = Field(default=None, max_length=120)
     completionModel: Optional[str] = Field(default=None, max_length=120)
+    completionProvider: Optional[str] = None
+    completionApiModel: Optional[str] = Field(default=None, max_length=120)
     reasoningEffort: Optional[str] = None
     webSearch: Optional[bool] = None
     codeReviewer: Optional[str] = None
     codeReviewModel: Optional[str] = Field(default=None, max_length=120)
+    reviewApiModel: Optional[str] = Field(default=None, max_length=120)
     autoImports: Optional[bool] = None
 
 
@@ -186,6 +193,7 @@ class AiImportService:
         settings = self.settings(secret=True)
         if mode not in IMPORT_MODES:
             raise HTTPException(422, "未知的导入模式")
+        settings, _ = await resolve_role_model(settings, "generator", "model", "ollamaModel", transport=self.transport)
         if settings["generator"] == "api" and not settings["apiKey"]:
             raise HTTPException(400, "请先在设置里填写云端 API Key，或改用本地 Ollama")
         job = {"id": uuid.uuid4().hex, "status": "processing", "stage": "等待处理", "completedBatches": 0, "questionCount": 0,
@@ -292,17 +300,31 @@ class AiImportService:
             self.put_job(job)
 
     async def review_types(self, job, questions):
-        # The Ollama classifier only checks the generic answer formats it knows.
+        # The classifier checks the base answer formats and preserves specialized language types.
         questions = [question for question in questions if question["type"] in QUESTION_TYPE_NAMES]
         progress = {"reviewed": 0, "classified": 0, "total": len(questions), "interrupted": False}
-        job.update(stage="本地复核题型", typeReview=progress)
+        job.update(stage="AI 复核题型", typeReview=progress)
         self.put_job(job)
-        settings = self.settings(secret=True)
-        async with httpx.AsyncClient(base_url=settings["ollamaUrl"], timeout=httpx.Timeout(30, connect=2),
-                                     trust_env=False, transport=self.transport) as client:
+        if not questions:
+            return progress
+        settings, model = await resolve_role_model(self.settings(secret=True), "typeReviewProvider",
+                                                   "typeReviewApiModel", "typeReviewModel", transport=self.transport)
+        local = settings["generator"] == "ollama"
+        if not local and not settings["apiKey"]:
+            progress["interrupted"] = True
+            return progress
+        async with httpx.AsyncClient(base_url=settings["ollamaUrl"] if local else "",
+                                     timeout=httpx.Timeout(30, connect=5), trust_env=not local,
+                                     transport=self.transport) as client:
             for question in questions:
                 try:
-                    suggestion = await classify_question(client, question, settings["typeReviewModel"])
+                    if local:
+                        suggestion = await classify_question(client, question, model)
+                    else:
+                        prompt = TYPE_REVIEW_PROMPT.rsplit("只输出", 1)[0]
+                        parts = [{"type": "text", "text": json.dumps(question_type_data(question), ensure_ascii=False)}]
+                        suggestion = await self.chat(client, {**settings, "reasoningEffort": "none"}, prompt, parts,
+                                                     '只返回 JSON 对象 {"letter":"A"}，字母为 A–F。', parse_type_review)
                 except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
                     progress["interrupted"] = True
                     break

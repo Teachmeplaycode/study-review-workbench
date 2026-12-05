@@ -18,6 +18,8 @@ from .ocr_core import RUNTIME_ROOT
 
 PROVIDERS = {"deepseek", "openai"}
 GENERATORS = {"api", "ollama"}
+ROLE_PROVIDERS = ("generator", "assistProvider", "completionProvider", "typeReviewProvider", "codeReviewer")
+API_MODEL_OVERRIDES = ("assistApiModel", "completionApiModel", "typeReviewApiModel", "reviewApiModel")
 MODEL_PATTERN = re.compile(r"^[\w./:@+-]{1,120}$")
 URL_PATTERN = re.compile(r"^https?://[^\s/$.?#][^\s]*$")
 
@@ -29,6 +31,8 @@ def defaults() -> dict:
         "baseUrl": os.environ.get("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         "model": os.environ.get("DEEPSEEK_MODEL", "deepseek-flash"),
         "generator": "api",
+        **dict.fromkeys(ROLE_PROVIDERS[1:], "api"),
+        **dict.fromkeys(API_MODEL_OVERRIDES, ""),
         "localTypeReview": False,
         "ollamaUrl": os.environ.get("OLLAMA_HOST_URL", "http://127.0.0.1:11434"),
         "ollamaModel": os.environ.get("REVIEW_OLLAMA_MODEL", "qwen3.5:9b"),
@@ -37,8 +41,6 @@ def defaults() -> dict:
         "completionModel": "qwen2.5-coder:1.5b-base",
         "reasoningEffort": "none",
         "webSearch": False,
-        # Local by default: free, private, and accurate with step-by-step checking.
-        "codeReviewer": "ollama",
         "codeReviewModel": "qwen3.5:9b",
         # Exam answers are handwritten without imports; add the ones the code needs when running it.
         "autoImports": True,
@@ -77,19 +79,19 @@ class SettingsStore:
                 clean[key] = str(clean[key]).strip().rstrip("/")
                 if not URL_PATTERN.match(clean[key]):
                     raise ValueError("地址必须是有效的 http:// 或 https:// 网址")
-        if "codeReviewer" in clean and clean["codeReviewer"] not in GENERATORS:
-            raise ValueError("代码评判只能使用云端 API 或本地 Ollama")
-        for key in ("model", "ollamaModel", "assistModel", "typeReviewModel", "completionModel", "codeReviewModel"):
+        if clean.get("generator") == "deepseek":
+            clean["generator"] = "api"
+        if any(key in clean and clean[key] not in GENERATORS for key in ROLE_PROVIDERS):
+            raise ValueError("模型来源只能是云端 API 或本地 Ollama")
+        for key in ("model", "ollamaModel", "assistModel", "typeReviewModel", "completionModel", "codeReviewModel", *API_MODEL_OVERRIDES):
             if key in clean:
                 clean[key] = str(clean[key]).strip()
+                if key in API_MODEL_OVERRIDES and not clean[key]:
+                    continue
                 if not MODEL_PATTERN.match(clean[key]):
                     raise ValueError(f"模型名称无效：{clean[key] or '（空）'}")
         if "apiKey" in clean:
             clean["apiKey"] = str(clean["apiKey"]).strip()
-        if clean.get("generator") == "deepseek":
-            clean["generator"] = "api"
-        if "generator" in clean and clean["generator"] not in GENERATORS:
-            raise ValueError("生成方只能是云端 API 或本地 Ollama")
         if "reasoningEffort" in clean and clean["reasoningEffort"] not in {"none", "low", "high", "max"}:
             raise ValueError("推理强度只能是 none、low、high 或 max")
         if "provider" in clean and clean["provider"] not in PROVIDERS:
@@ -113,6 +115,27 @@ def default_store() -> SettingsStore:
 def set_default_store(store: SettingsStore) -> None:
     global _default
     _default = store
+
+
+def role_model_settings(settings: dict, provider_key: str, api_model_key: str, local_model_key: str,
+                        *, via: str | None = None) -> tuple[dict, str]:
+    provider = via or settings.get(provider_key, "api")
+    if provider == "ollama":
+        model = settings[local_model_key]
+        return {**settings, "generator": "ollama", "ollamaModel": model}, model
+    model = settings.get(api_model_key) or settings["model"]
+    return {**settings, "generator": "api", "model": model}, model
+
+
+async def resolve_role_model(settings: dict, provider_key: str, api_model_key: str, local_model_key: str,
+                             *, transport=None) -> tuple[dict, str]:
+    selected, model = role_model_settings(settings, provider_key, api_model_key, local_model_key)
+    if selected["generator"] == "ollama" and settings["apiKey"]:
+        status = await ollama_status(settings["ollamaUrl"], transport=transport)
+        installed = {item["name"].removesuffix(":latest") for item in status["models"]}
+        if not status["available"] or model.removesuffix(":latest") not in installed:
+            return role_model_settings(settings, provider_key, api_model_key, local_model_key, via="api")
+    return selected, model
 
 
 async def ollama_status(url: str, transport=None) -> dict:
@@ -157,7 +180,8 @@ async def api_status(base_url: str, api_key: str, model: str, transport=None) ->
         return {"ok": False, "error": f"地址返回的不是 API 响应（HTTP {response.status_code}），请检查是否少了 /v1", "latencyMs": latency}
     if response.is_error:
         message = (payload.get("error") or {}).get("message") if isinstance(payload.get("error"), dict) else payload.get("error")
-        return {"ok": False, "error": f"HTTP {response.status_code} {message or ''}".strip(), "latencyMs": latency}
+        detail = str(message or "").replace(api_key, "[已隐藏]")[:300]
+        return {"ok": False, "error": f"HTTP {response.status_code} {detail}".strip(), "latencyMs": latency}
     entries = [item for item in payload.get("data", []) if isinstance(item, dict) and isinstance(item.get("id"), str)]
     models = sorted(item["id"] for item in entries)
     # DeepSeek (and some others) describe each model; keep what helps pick one.

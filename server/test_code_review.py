@@ -41,7 +41,10 @@ def test_review_runs_code_then_asks_the_model(monkeypatch):
     monkeypatch.setattr(review, "run_once", fake_run)
     monkeypatch.setattr("server.ai_import.chat_json", fake_chat)
     # This test covers the single-pass cloud path; the local path is covered by the stepwise test.
-    monkeypatch.setattr(review, "reviewer_settings", lambda: ({"generator": "api", "provider": "deepseek", "apiKey": "k"}, "deepseek-flash"))
+    async def cloud_settings():
+        return {"generator": "api", "provider": "deepseek", "apiKey": "mock-key"}, "deepseek-flash"
+
+    monkeypatch.setattr(review, "reviewer_settings", cloud_settings)
     with TestClient(app) as client:
         body = client.post("/api/judge/review", json={"language": "python", "source": "import pandas as pd\nm = logicalRegression()", "problem": "训练逻辑回归"}).json()
     assert body["verdict"] == "wrong" and body["run"]["verdict"] == "runtime_error"
@@ -61,11 +64,15 @@ def test_unproven_requirements_cannot_add_up_to_correct():
 
 
 def test_model_http_errors_become_readable_messages(monkeypatch):
+    async def local_settings():
+        return {"generator": "ollama"}, "mock-model"
+
     async def failing_chat(client, settings, system, parts, instruction, parse):
         request = httpx.Request("POST", "http://127.0.0.1:11434/api/chat")
         raise httpx.HTTPStatusError("boom", request=request, response=httpx.Response(500, request=request))
 
     monkeypatch.setattr(review, "run_once", lambda *args: None)
+    monkeypatch.setattr(review, "reviewer_settings", local_settings)
     monkeypatch.setattr("server.ai_import.chat_json", failing_chat)
     with TestClient(app) as client:
         response = client.post("/api/judge/review", json={"language": "python", "source": "print(1)", "problem": "输出 1"})

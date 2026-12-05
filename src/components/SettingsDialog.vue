@@ -34,6 +34,22 @@ const navOptions: { id: QuizNavStyle; label: string; text: string; preview: stri
   { id: 'strip', label: '刻度条', text: '每题一格，几百题也不换行', preview: 'strip' },
 ]
 
+type ModelRole = {
+  source: 'generator' | 'codeReviewer' | 'assistProvider' | 'completionProvider' | 'typeReviewProvider'
+  localModel: 'ollamaModel' | 'codeReviewModel' | 'assistModel' | 'completionModel' | 'typeReviewModel'
+  apiModel?: 'reviewApiModel' | 'assistApiModel' | 'completionApiModel' | 'typeReviewApiModel'
+  label: string
+  description: string
+}
+
+const modelRoles: ModelRole[] = [
+  { source: 'generator', localModel: 'ollamaModel', label: '资料整理与出题', description: '提炼知识点、整理题库和生成练习' },
+  { source: 'codeReviewer', localModel: 'codeReviewModel', apiModel: 'reviewApiModel', label: 'AI 判题', description: '评判编程、简答、翻译、写作和开放阅读' },
+  { source: 'assistProvider', localModel: 'assistModel', apiModel: 'assistApiModel', label: '作答提示与背诵比对', description: '提示作答思路、续写和检查背诵遗漏' },
+  { source: 'completionProvider', localModel: 'completionModel', apiModel: 'completionApiModel', label: '编程补全', description: '在代码编辑器中提供补全建议' },
+  { source: 'typeReviewProvider', localModel: 'typeReviewModel', apiModel: 'typeReviewApiModel', label: '题型复核', description: '导入题库时标记需要确认的题型' },
+]
+
 const env = ref<JudgeEnvironment | null>(null)
 const envLoading = ref(false)
 const envError = ref('')
@@ -72,12 +88,21 @@ const message = ref('')
 const error = ref('')
 const apiTest = ref<ApiTestResult | null>(null)
 const apiTesting = ref(false)
-const ollama = ref<OllamaStatus | null>(null)
+const ollamaCheck = ref<{ url: string; status: OllamaStatus } | null>(null)
 const ollamaChecking = ref(false)
 
 const activePreset = computed(() => presets.find((preset) => preset.baseUrl === draft.value?.baseUrl)?.id ?? 'custom')
 const dirty = computed(() => Boolean(apiKey.value.trim()) || JSON.stringify(draft.value) !== JSON.stringify(saved.value))
+const ollama = computed(() => ollamaCheck.value?.url === draft.value?.ollamaUrl ? ollamaCheck.value?.status ?? null : null)
 const installed = computed(() => new Set((ollama.value?.models ?? []).map((model) => model.name)))
+const shouldCheckOllama = computed(() => {
+  const settings = draft.value
+  if (!settings) return false
+  if (store.settingsTab === 'ollama') return true
+  return store.settingsTab === 'usage' && modelRoles.some((role) =>
+    settings[role.source] === 'ollama' && (role.source !== 'typeReviewProvider' || settings.localTypeReview),
+  )
+})
 const apiModels = computed(() => apiTest.value?.models ?? [])
 const modelCards = computed(() => (apiTest.value?.details ?? []).filter((model) => model.name || model.contextWindow || model.inputModalities.length))
 const modelFilter = ref('')
@@ -99,19 +124,15 @@ function formatTokens(value: number | null) {
   return `${Math.round(value / 1024)}K`
 }
 
-const usages = computed(() => {
-  const value = draft.value
-  if (!value) return []
-  return [
-    { key: 'ollamaModel' as const, active: value.generator === 'ollama', label: '资料整理与出题' },
-    { key: 'typeReviewModel' as const, active: value.localTypeReview, label: '题型复核' },
-    { key: 'assistModel' as const, active: store.assist.enabled, label: '作答提示' },
-    { key: 'completionModel' as const, active: true, label: '编程补全' },
-  ]
-})
-
 function usedBy(name: string) {
-  return usages.value.filter((usage) => draft.value?.[usage.key] === name).map((usage) => usage.label)
+  const settings = draft.value
+  if (!settings) return []
+  return modelRoles.filter((role) =>
+    settings[role.source] === 'ollama'
+    && settings[role.localModel] === name
+    && (role.source !== 'typeReviewProvider' || settings.localTypeReview)
+    && (role.source !== 'assistProvider' || store.assist.enabled),
+  ).map((role) => role.label)
 }
 
 function formatSize(bytes: number) {
@@ -163,12 +184,13 @@ async function testApi() {
 }
 
 async function checkOllama() {
-  if (!draft.value) return
+  const url = draft.value?.ollamaUrl
+  if (!url || ollamaChecking.value) return
   ollamaChecking.value = true
   try {
-    ollama.value = await aiRequest<OllamaStatus>(`/ollama?url=${encodeURIComponent(draft.value.ollamaUrl)}`)
+    ollamaCheck.value = { url, status: await aiRequest<OllamaStatus>(`/ollama?url=${encodeURIComponent(url)}`) }
   } catch (cause) {
-    ollama.value = { available: false, url: draft.value.ollamaUrl, models: [], error: cause instanceof Error ? cause.message : '检测失败' }
+    ollamaCheck.value = { url, status: { available: false, url, models: [], error: cause instanceof Error ? cause.message : '检测失败' } }
   } finally {
     ollamaChecking.value = false
   }
@@ -206,21 +228,20 @@ function onKey(event: KeyboardEvent) {
 
 watch(() => store.settingsTab, (tab) => {
   message.value = ''
-  if ((tab === 'ollama' || tab === 'usage') && !ollama.value) void checkOllama()
   if (tab === 'api' && !apiTest.value && saved.value?.hasApiKey) void testApi()
-  if (tab === 'judge') {
-    void loadEnvironment()
-    if (!ollama.value) void checkOllama()
-  }
+  if (tab === 'judge') void loadEnvironment()
+})
+
+watch(shouldCheckOllama, (required) => {
+  if (required && !ollama.value) void checkOllama()
 })
 
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   await load()
   if (store.settingsTab === 'judge') void loadEnvironment()
-  if (store.settingsTab !== 'api') void checkOllama()
   // Listing models is free, so show them as soon as a key is saved.
-  else if (saved.value?.hasApiKey) void testApi()
+  if (store.settingsTab === 'api' && saved.value?.hasApiKey) void testApi()
   await nextTick()
   dialog.value?.querySelector<HTMLElement>('input, button')?.focus()
 })
@@ -262,7 +283,7 @@ onBeforeUnmount(() => {
           <template v-else-if="store.settingsTab === 'api'">
             <header class="settings-head">
               <h3>云端 API</h3>
-              <p class="muted">用于整理资料、提炼知识点和出题。支持 DeepSeek 和任何 OpenAI 兼容的服务。</p>
+              <p class="muted">保存一个 API Key 后，整理出题、AI 判题、作答提示、编程补全和题型复核可以共用这里的默认模型。</p>
             </header>
             <div class="settings-field">
               <span class="settings-label">服务</span>
@@ -286,7 +307,7 @@ onBeforeUnmount(() => {
             </label>
             <div class="settings-field">
               <div class="settings-label-row">
-                <span class="settings-label">模型</span>
+                <span class="settings-label">默认模型</span>
                 <button type="button" class="btn-ghost btn-sm" :disabled="apiTesting || !draft.baseUrl" @click="testApi">
                   <Loader2 v-if="apiTesting" :size="14" class="spin" /><RefreshCw v-else :size="14" /> {{ apiTest ? '刷新列表' : '测试连接并获取模型' }}
                 </button>
@@ -326,7 +347,6 @@ onBeforeUnmount(() => {
               </div>
 
               <input v-model.trim="draft.model" list="api-models" placeholder="也可以直接填写模型名" spellcheck="false" aria-label="模型名" />
-              <datalist id="api-models"><option v-for="name in apiModels" :key="name" :value="name" /></datalist>
               <p v-if="apiTest" class="service-status" :class="apiTest.ok ? (apiTest.modelFound === false ? 'is-model-missing' : 'is-ok') : 'is-ollama-down'" role="status">
                 <i aria-hidden="true" />
                 <template v-if="apiTest.ok">
@@ -363,7 +383,7 @@ onBeforeUnmount(() => {
           <template v-else-if="store.settingsTab === 'ollama'">
             <header class="settings-head">
               <h3>本地 Ollama</h3>
-              <p class="muted">用于作答提示、背诵比对、编程补全和题型复核，也可以用来离线整理文字资料。</p>
+              <p class="muted">已有本地模型时，可在「用途分配」里选择哪些功能使用 Ollama。</p>
             </header>
             <label class="settings-field">
               <span class="settings-label">地址</span>
@@ -373,7 +393,7 @@ onBeforeUnmount(() => {
                   <Loader2 v-if="ollamaChecking" :size="14" class="spin" /><RefreshCw v-else :size="14" /> 检测
                 </button>
               </span>
-              <small class="muted">Ollama 在另一台电脑上时，填它的局域网地址，并在那台电脑上设置 OLLAMA_HOST=0.0.0.0。</small>
+              <small class="muted">也可以填写已有 Ollama 服务的局域网地址。</small>
             </label>
 
             <div v-if="ollama" class="ollama-card" :class="{ ok: ollama.available }">
@@ -382,19 +402,20 @@ onBeforeUnmount(() => {
                 <template v-if="ollama.available">运行中 · Ollama {{ ollama.version }} · {{ ollama.models.length }} 个模型 · {{ ollama.latencyMs }}ms</template>
                 <template v-else>{{ ollama.error }}</template>
               </p>
-              <p v-if="!ollama.available" class="muted small">没装的话先从 ollama.com 下载安装，打开应用或运行 <code>ollama serve</code>，再点「检测」。</p>
-              <table v-if="ollama.models.length" class="model-table">
-                <thead><tr><th>模型</th><th>参数</th><th>大小</th><th>用于</th></tr></thead>
-                <tbody>
-                  <tr v-for="model in ollama.models" :key="model.name">
-                    <td><code>{{ model.name }}</code></td>
-                    <td>{{ model.parameterSize || '—' }}</td>
-                    <td>{{ formatSize(model.size) }}</td>
-                    <td><span v-for="use in usedBy(model.name)" :key="use" class="chip chip--static">{{ use }}</span></td>
-                  </tr>
-                </tbody>
-              </table>
-              <p v-else-if="ollama.available" class="muted small">还没有模型。推荐先运行 <code>ollama pull qwen3.5:9b</code>，编程补全再加 <code>ollama pull qwen2.5-coder:1.5b-base</code>。</p>
+              <div v-if="ollama.models.length" class="model-table-scroll">
+                <table class="model-table">
+                  <thead><tr><th>模型</th><th>参数</th><th>大小</th><th>用于</th></tr></thead>
+                  <tbody>
+                    <tr v-for="model in ollama.models" :key="model.name">
+                      <td><code>{{ model.name }}</code></td>
+                      <td>{{ model.parameterSize || '—' }}</td>
+                      <td>{{ formatSize(model.size) }}</td>
+                      <td><span v-for="use in usedBy(model.name)" :key="use" class="chip chip--static">{{ use }}</span></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p v-else-if="ollama.available" class="muted small">这个 Ollama 服务没有检测到模型。</p>
             </div>
           </template>
 
@@ -455,17 +476,12 @@ onBeforeUnmount(() => {
 
             <section class="usage">
               <div class="usage__head">
-                <div><strong>AI 评判使用</strong><p class="muted small">编程题、翻译、写作、开放阅读和简答共用此处的评判模型。</p></div>
-                <div class="segmented">
-                  <button type="button" :class="{ active: draft.codeReviewer === 'ollama' }" @click="draft.codeReviewer = 'ollama'">本地 Ollama</button>
-                  <button type="button" :class="{ active: draft.codeReviewer === 'api' }" @click="draft.codeReviewer = 'api'">云端 API</button>
+                <div>
+                  <strong>AI 判题模型</strong>
+                  <p class="muted small">{{ draft.codeReviewer === 'ollama' ? 'Ollama · ' + draft.codeReviewModel : '云端 API · ' + (draft.reviewApiModel || draft.model || '模型未设置') }}</p>
                 </div>
+                <button type="button" class="btn-ghost btn-sm" @click="store.settingsTab = 'usage'">调整用途分配</button>
               </div>
-              <p v-if="draft.codeReviewer === 'api'" class="muted small">使用 {{ draft.model }}{{ saved?.hasApiKey ? '' : '。还没有填写 API Key，会自动改用本地 Ollama' }}。</p>
-              <label v-else class="model-field">
-                <input v-model.trim="draft.codeReviewModel" list="ollama-models" spellcheck="false" aria-label="AI 评判模型" />
-                <span v-if="ollama" class="model-state" :class="installed.has(draft.codeReviewModel) ? 'ok' : 'missing'">{{ installed.has(draft.codeReviewModel) ? '已安装' : '未安装' }}</span>
-              </label>
             </section>
           </template>
 
@@ -500,61 +516,60 @@ onBeforeUnmount(() => {
           <template v-else>
             <header class="settings-head">
               <h3>用途分配</h3>
-              <p class="muted">每项工作分别用哪个模型。本地模型名会和已安装的模型核对。</p>
+              <p class="muted">各项功能可共用默认模型，也可以单独指定 API 模型或使用已有的 Ollama 模型。</p>
             </header>
 
-            <section class="usage">
-              <div class="usage__head">
-                <div><strong>资料整理与出题</strong><p class="muted small">导入资料时提炼知识点、建关系、按点出题</p></div>
-                <div class="segmented">
-                  <button type="button" :class="{ active: draft.generator === 'api' }" @click="draft.generator = 'api'">云端 API</button>
-                  <button type="button" :class="{ active: draft.generator === 'ollama' }" @click="draft.generator = 'ollama'">本地 Ollama</button>
-                </div>
+            <div class="settings-callout usage-summary">
+              <div>
+                <strong>{{ draft.provider === 'deepseek' ? 'DeepSeek' : '云端 API' }} · {{ draft.model || '模型未设置' }}</strong>
+                <p>{{ saved?.hasApiKey ? '已保存 API Key。选用的本地模型不可用时，自动切回云端。' : '保存 API Key 后可启用云端模型。已有本地模型也可以单独使用。' }}</p>
               </div>
-              <p v-if="draft.generator === 'api'" class="muted small">使用「云端 API」里配置的 {{ draft.model || '模型' }}{{ saved?.hasApiKey ? '' : '（还没有填写 Key）' }}。</p>
-              <template v-else>
-                <label class="model-field">
-                  <input v-model.trim="draft.ollamaModel" list="ollama-models" spellcheck="false" aria-label="资料整理用的本地模型" />
-                  <span v-if="ollama" class="model-state" :class="installed.has(draft.ollamaModel) ? 'ok' : 'missing'">
-                    <Check v-if="installed.has(draft.ollamaModel)" :size="13" />{{ installed.has(draft.ollamaModel) ? '已安装' : `未安装 · ollama pull ${draft.ollamaModel}` }}
-                  </span>
+              <button type="button" class="btn-outline btn-sm" @click="store.settingsTab = 'api'">{{ saved?.hasApiKey ? '查看云端配置' : '配置 API Key' }}</button>
+            </div>
+
+            <section v-for="role in modelRoles" :key="role.source" class="usage usage-config" :aria-label="role.label">
+              <div class="usage__head">
+                <div><strong>{{ role.label }}</strong><p class="muted small">{{ role.description }}</p></div>
+                <label v-if="role.source === 'assistProvider'" class="switch-row">
+                  <input type="checkbox" class="switch-input" aria-label="启用作答辅助" :checked="store.assist.enabled" @change="store.setAssist({ enabled: ($event.target as HTMLInputElement).checked })" />
                 </label>
-                <p class="muted small">本地模型只能读文字资料（docx、md、txt、有文字层的 PDF），7B 以上效果更稳。</p>
+                <label v-else-if="role.source === 'typeReviewProvider'" class="switch-row">
+                  <input v-model="draft.localTypeReview" type="checkbox" class="switch-input" aria-label="启用题型复核" />
+                </label>
+              </div>
+              <template v-if="role.source !== 'typeReviewProvider' || draft.localTypeReview">
+                <div class="segmented usage-source" role="group" :aria-label="role.label + '的模型来源'">
+                  <button type="button" :class="{ active: draft[role.source] !== 'ollama' }" :aria-pressed="draft[role.source] !== 'ollama'" @click="draft[role.source] = 'api'">云端 API</button>
+                  <button type="button" :class="{ active: draft[role.source] === 'ollama' }" :aria-pressed="draft[role.source] === 'ollama'" @click="draft[role.source] = 'ollama'">本地 Ollama</button>
+                </div>
+                <template v-if="draft[role.source] === 'ollama'">
+                  <label class="model-field usage-model">
+                    <input v-model.trim="draft[role.localModel]" list="ollama-models" spellcheck="false" :aria-label="role.label + '的本地模型'" />
+                    <span v-if="ollama" class="model-state" :class="installed.has(draft[role.localModel]) ? 'ok' : 'missing'">
+                      {{ !ollama.available ? '未连接' : installed.has(draft[role.localModel]) ? '已安装' : '未安装' }}
+                    </span>
+                    <span v-else-if="ollamaChecking" class="model-state muted">检测中</span>
+                  </label>
+                  <p v-if="saved?.hasApiKey && ollama && (!ollama.available || !installed.has(draft[role.localModel]))" class="muted small">
+                    云端备用模型 <code>{{ (role.apiModel && draft[role.apiModel]) || draft.model }}</code>
+                  </p>
+                  <p v-if="role.source === 'generator'" class="muted small">本地模型可整理 DOCX、Markdown、TXT 和有文字层的 PDF。</p>
+                  <p v-if="role.source === 'completionProvider'" class="muted small">本地补全需使用支持 FIM 的代码模型。</p>
+                </template>
+                <label v-else-if="role.apiModel" class="model-field usage-model">
+                  <span class="muted small">API 模型（可选）</span>
+                  <input v-model.trim="draft[role.apiModel]" list="api-models" spellcheck="false" :aria-label="role.label + '的 API 模型'" :placeholder="`默认 · ${draft.model || '未设置'}`" />
+                </label>
+                <p v-else class="muted small">使用默认模型 <code>{{ draft.model || '未设置' }}</code>。</p>
               </template>
-            </section>
-
-            <section class="usage">
-              <label class="usage__head switch-row">
-                <span><strong>题型复核</strong><span class="muted small">导入题库后用本地模型复核题型，分歧的题会标出来</span></span>
-                <input v-model="draft.localTypeReview" type="checkbox" class="switch-input" />
-              </label>
-              <label v-if="draft.localTypeReview" class="model-field">
-                <input v-model.trim="draft.typeReviewModel" list="ollama-models" spellcheck="false" aria-label="题型复核模型" />
-                <span v-if="ollama" class="model-state" :class="installed.has(draft.typeReviewModel) ? 'ok' : 'missing'">{{ installed.has(draft.typeReviewModel) ? '已安装' : '未安装' }}</span>
+              <label v-if="role.source === 'assistProvider' && store.assist.enabled" class="check">
+                <input type="checkbox" :checked="store.assist.autoComplete" @change="store.setAssist({ autoComplete: ($event.target as HTMLInputElement).checked })" /> 写简答或作文时停顿片刻自动续写
               </label>
             </section>
-
-            <section class="usage">
-              <label class="usage__head switch-row">
-                <span><strong>作答提示与背诵比对</strong><span class="muted small">这个开关只影响当前浏览器，立即生效</span></span>
-                <input type="checkbox" class="switch-input" :checked="store.assist.enabled" @change="store.setAssist({ enabled: ($event.target as HTMLInputElement).checked })" />
-              </label>
-              <label class="model-field">
-                <input v-model.trim="draft.assistModel" list="ollama-models" spellcheck="false" aria-label="作答提示模型" />
-                <span v-if="ollama" class="model-state" :class="installed.has(draft.assistModel) ? 'ok' : 'missing'">{{ installed.has(draft.assistModel) ? '已安装' : '未安装' }}</span>
-              </label>
-              <label v-if="store.assist.enabled" class="check"><input type="checkbox" :checked="store.assist.autoComplete" @change="store.setAssist({ autoComplete: ($event.target as HTMLInputElement).checked })" /> 写简答或作文时停顿片刻自动续写</label>
-            </section>
-
-            <section class="usage">
-              <div class="usage__head"><div><strong>编程补全</strong><p class="muted small">代码编辑器里的灰色补全，需要支持 FIM 的代码 base 模型</p></div></div>
-              <label class="model-field">
-                <input v-model.trim="draft.completionModel" list="ollama-models" spellcheck="false" aria-label="编程补全模型" />
-                <span v-if="ollama" class="model-state" :class="installed.has(draft.completionModel) ? 'ok' : 'missing'">{{ installed.has(draft.completionModel) ? '已安装' : '未安装' }}</span>
-              </label>
-            </section>
-            <datalist id="ollama-models"><option v-for="model in ollama?.models ?? []" :key="model.name" :value="model.name" /></datalist>
           </template>
+
+          <datalist id="api-models"><option v-for="name in apiModels" :key="name" :value="name" /></datalist>
+          <datalist id="ollama-models"><option v-for="model in ollama?.models ?? []" :key="model.name" :value="model.name" /></datalist>
 
           <footer v-if="draft && store.settingsTab !== 'interface'" class="settings-foot">
             <p v-if="error" class="error-line" role="alert">{{ error }}</p>
@@ -568,3 +583,60 @@ onBeforeUnmount(() => {
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.usage-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
+.usage-summary p {
+  margin: 2px 0 0;
+}
+
+.usage-config {
+  padding-block: 12px;
+}
+
+.usage-source {
+  align-self: center;
+  justify-self: start;
+}
+
+.usage-model {
+  flex-wrap: wrap;
+}
+
+.usage-model input {
+  width: min(100%, 320px);
+  min-width: 0;
+}
+
+.model-table-scroll {
+  overflow-x: auto;
+}
+
+@media (min-width: 721px) {
+  .usage-config {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    column-gap: 16px;
+  }
+
+  .usage-config > :not(.usage__head, .usage-source),
+  .usage-config:has(.switch-row) > .usage__head,
+  .usage-config:has(.switch-row) > .usage-source {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 720px) {
+  .settings-nav button {
+    flex: none;
+    white-space: nowrap;
+  }
+}
+</style>

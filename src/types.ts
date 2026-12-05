@@ -303,16 +303,23 @@ export type AiSettings = {
   /** Who organises material and writes questions. */
   generator: 'api' | 'ollama'
   localTypeReview: boolean
+  typeReviewProvider: 'api' | 'ollama'
+  typeReviewApiModel: string
   ollamaUrl: string
   ollamaModel: string
   assistModel: string
+  assistProvider: 'api' | 'ollama'
+  assistApiModel: string
   typeReviewModel: string
   completionModel: string
+  completionProvider: 'api' | 'ollama'
+  completionApiModel: string
   /** DeepSeek thinking: none keeps imports fast; higher levels trade time for quality. */
   reasoningEffort: 'none' | 'low' | 'high' | 'max'
   /** Who judges code questions that have no stdin/stdout tests. */
   codeReviewer: 'api' | 'ollama'
   codeReviewModel: string
+  reviewApiModel: string
   /** Handwritten-exam mode: run code without imports by adding the ones it uses. */
   autoImports: boolean
   /** Allow checking knowledge points against the web through DeepSeek's Search API. */

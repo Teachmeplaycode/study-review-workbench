@@ -52,7 +52,7 @@ async function call(mode: 'hint' | 'complete') {
       suggestion.value = result
     }
   } catch (cause) {
-    if (!controller.signal.aborted) error.value = cause instanceof Error ? cause.message : '本地辅助暂时不可用'
+    if (!controller.signal.aborted) error.value = cause instanceof Error ? cause.message : 'AI 辅助暂时不可用'
   } finally {
     if (controllers[mode] === controller) {
       controllers[mode] = undefined
@@ -103,9 +103,9 @@ defineExpose({ accept, dismiss, hasSuggestion: () => Boolean(suggestion.value) }
 </script>
 
 <template>
-  <section class="answer-assist" aria-label="本地模型辅助">
+  <section class="answer-assist" aria-label="AI 辅助">
     <header>
-      <span class="assist-title"><Sparkles :size="14" /> 本地提示 <span class="muted">· {{ store.assistStatus?.defaultModel || 'Ollama' }}</span></span>
+      <span class="assist-title"><Sparkles :size="14" /> AI 提示 <span v-if="store.assistStatus?.defaultModel" class="muted">· {{ store.assistStatus.defaultModel }}</span></span>
       <span v-if="store.hintUsage[question.id]" class="muted small">已用 {{ store.hintUsage[question.id] }} 次，本题计分 ×{{ Math.max(0.4, 1 - 0.15 * store.hintUsage[question.id]).toFixed(2) }}</span>
     </header>
 

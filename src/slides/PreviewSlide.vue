@@ -27,8 +27,8 @@ const pendingReview = computed(() => questions.value.filter((question) =>
 const typeReviewText = computed(() => {
   const review = store.currentSet?.typeReview
   if (!review) return ''
-  if (review.interrupted) return `本地题型复核中断（已检查 ${review.reviewed}/${review.total} 题）。可继续使用已整理的题库。`
-  return `本地题型复核已完成，${review.classified}/${review.total} 题给出明确分类。`
+  if (review.interrupted) return `AI 题型复核中断（已检查 ${review.reviewed}/${review.total} 题）。可继续使用已整理的题库。`
+  return `AI 题型复核已完成，${review.classified}/${review.total} 题给出明确分类。`
 })
 const ocrPages = computed(() => store.currentSet?.ocr?.pages ?? [])
 const currentPageQuestions = computed(() => questions.value.filter((question) => question.visual?.pageNumber === selectedPageNumber.value))

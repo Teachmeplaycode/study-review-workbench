@@ -74,7 +74,7 @@ def parse_language_review(raw: str, answer: str) -> dict:
 
 @router.post("/review")
 async def review_language(data: LanguageReviewInput):
-    settings, model = reviewer_settings()
+    settings, model = await reviewer_settings()
     local = settings["generator"] == "ollama"
     parts = [{"type": "text", "text": json.dumps(data.model_dump(), ensure_ascii=False)}]
     try:

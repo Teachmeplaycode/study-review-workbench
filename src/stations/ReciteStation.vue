@@ -35,7 +35,7 @@ const ratings: { id: RecallRating; label: string; key: string }[] = [
 const modes: { id: Mode; label: string; hint: string }[] = [
   { id: 'cloze', label: '渐进挖空', hint: '掌握越好，挖掉的关键词越多' },
   { id: 'flash', label: '闪卡', hint: '看标题回忆，再翻面核对' },
-  { id: 'write', label: '默写', hint: '凭记忆写下来，可用本地模型比对' },
+  { id: 'write', label: '默写', hint: '凭记忆写下来，可用 AI 比对' },
 ]
 
 const point = computed(() => store.knowledgePoints.find((item) => item.id === queue.value[index.value]) ?? null)
@@ -109,7 +109,7 @@ async function askCoach() {
       signal: controller.signal,
     })
   } catch (cause) {
-    if ((cause as Error).name !== 'AbortError') coachError.value = cause instanceof Error ? cause.message : '本地模型暂时不可用'
+    if ((cause as Error).name !== 'AbortError') coachError.value = cause instanceof Error ? cause.message : 'AI 辅助暂时不可用'
   } finally {
     coachBusy.value = false
   }
@@ -214,7 +214,7 @@ onBeforeUnmount(() => {
       </template>
 
       <div v-if="coach || coachError || coachBusy" class="coach-note" role="status">
-        <p v-if="coachBusy" class="muted"><Loader2 :size="14" class="spin" /> 本地模型在想…</p>
+        <p v-if="coachBusy" class="muted"><Loader2 :size="14" class="spin" /> 正在比对默写…</p>
         <p v-else-if="coach"><strong>{{ mode === 'write' && written.trim() ? '比对' : `线索 ${coachLevel}/3` }}</strong>{{ coach }}</p>
         <p v-if="coachError" class="error-line">{{ coachError }}</p>
       </div>

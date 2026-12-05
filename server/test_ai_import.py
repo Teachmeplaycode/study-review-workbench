@@ -144,11 +144,18 @@ def test_settings_are_masked_and_empty_key_clears_environment_key(tmp_path):
 
 
 @pytest.mark.parametrize('ollama_available', [True, False])
-def test_local_type_review_flags_disagreements_and_preserves_import(tmp_path, ollama_available):
+def test_type_review_uses_local_model_or_cloud_fallback(tmp_path, ollama_available):
     async def run():
         def handler(request):
             if request.url.path == '/chat/completions':
+                if json.loads(request.content)['model'] == 'cloud-review-test':
+                    assert not ollama_available
+                    return response_for({'letter': 'D'})
                 return response_for(batch())
+            if request.url.path == '/api/version':
+                return httpx.Response(200, json={'version': 'test'})
+            if request.url.path == '/api/tags':
+                return httpx.Response(200, json={'models': [{'name': 'qwen3.5:9b'}] if ollama_available else []})
             assert request.url == httpx.URL('http://127.0.0.1:11434/api/chat')
             assert 'authorization' not in request.headers
             payload = json.loads(request.content)
@@ -158,8 +165,7 @@ def test_local_type_review_flags_disagreements_and_preserves_import(tmp_path, ol
             data = json.loads(payload['messages'][1]['content'])
             assert set(data) == {'题干', '选项'}
             assert data['选项'] == ['A. 误差', 'B. 最大间隔']
-            if not ollama_available:
-                raise httpx.ConnectError('Ollama unavailable', request=request)
+            assert ollama_available
             alternatives = [
                 {'token': 'D', 'logprob': -0.9},
                 {'token': ' D', 'logprob': -0.8},
@@ -169,16 +175,17 @@ def test_local_type_review_flags_disagreements_and_preserves_import(tmp_path, ol
 
         service = AiImportService(tmp_path / 'ai.sqlite', transport=httpx.MockTransport(handler))
         assert not service.settings()['localTypeReview']
-        service.save_settings(AiSettingsInput(apiKey='mock-test-key', localTypeReview=True))
+        service.save_settings(AiSettingsInput(apiKey='mock-test-key', localTypeReview=True,
+                                              typeReviewProvider='ollama', typeReviewApiModel='cloud-review-test'))
         assert service.save_settings(AiSettingsInput())['localTypeReview']
         job = await service.create_job('questions.txt', '题干\nA. 误差\nB. 最大间隔')
         await service.tasks[job['id']]
         completed = service.get_job(job['id'])
         assert completed['status'] == 'complete'
         result = completed['result']
-        assert result['typeReview'] == {'reviewed': int(ollama_available), 'classified': int(ollama_available), 'total': 1, 'interrupted': not ollama_available}
+        assert result['typeReview'] == {'reviewed': 1, 'classified': 1, 'total': 1, 'interrupted': False}
         question = result['questions'][0]
-        assert question.get('suggestedType') == ('short' if ollama_available else None)
+        assert question.get('suggestedType') == 'short'
         assert question['type'] == 'choice' and question['answer'] == 'B'
 
     asyncio.run(run())

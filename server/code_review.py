@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from . import code_judge
-from .settings_store import default_store
+from .settings_store import default_store, resolve_role_model
 
 router = APIRouter(prefix="/api/judge")
 RUNTIME_DIR = Path(__file__).resolve().parent / "judge_runtime"
@@ -125,11 +125,12 @@ def run_once(language: str, source: str, stdin: str) -> Optional[dict]:
             "durationMs": result["durationMs"], "autoImports": result.get("autoImports", [])}
 
 
-def reviewer_settings() -> tuple[dict, str]:
-    settings = default_store().get(secret=True)
-    if settings["codeReviewer"] == "ollama" or not settings["apiKey"]:
-        return {**settings, "generator": "ollama", "ollamaModel": settings["codeReviewModel"]}, settings["codeReviewModel"]
-    return {**settings, "generator": "api"}, settings["model"]
+async def reviewer_settings(*, require_key: bool = True) -> tuple[dict, str]:
+    settings, model = await resolve_role_model(default_store().get(secret=True), "codeReviewer",
+                                               "reviewApiModel", "codeReviewModel")
+    if require_key and settings["generator"] == "api" and not settings["apiKey"]:
+        raise HTTPException(400, "请在设置里填写云端 API Key，或为 AI 评判选择已安装的 Ollama 模型")
+    return settings, model
 
 
 def parse_split(raw: str) -> list[dict]:
@@ -215,8 +216,8 @@ async def stepwise_review(chat, payload: dict, line_count: int, handwritten: boo
 async def review_code(data: ReviewInput):
     from .ai_import import chat_json  # Imported lazily: ai_import pulls in the import pipeline.
 
+    settings, model = await reviewer_settings()
     run = await asyncio.to_thread(run_once, data.language, data.source, data.stdin)
-    settings, model = reviewer_settings()
     numbered = "\n".join(f"{index:>3} | {line}" for index, line in enumerate(data.source.split("\n"), 1))
     payload = {
         "题目": data.problem,
@@ -320,7 +321,7 @@ def build_image() -> None:
 @router.get("/environment")
 async def environment():
     status = await asyncio.to_thread(docker_status)
-    settings, model = reviewer_settings()
+    settings, model = await reviewer_settings(require_key=False)
     return {
         "docker": status,
         "packages": runtime_packages(),

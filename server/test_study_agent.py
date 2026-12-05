@@ -316,7 +316,7 @@ def test_material_import_saves_notes_when_question_generation_cannot_be_repaired
             return httpx.Response(200, json=response)
 
         service = AiImportService(tmp_path / 'ai.sqlite', transport=httpx.MockTransport(handler))
-        service.save_settings(AiSettingsInput(apiKey='mock-test-key', generator=generator))
+        service.save_settings(AiSettingsInput(apiKey='' if generator == 'ollama' else 'mock-test-key', generator=generator))
         job = await service.create_job('听力技巧.txt', '听前预读选项。', 'material', {'types': ['writing']})
         await service.tasks[job['id']]
         done = service.get_job(job['id'])
@@ -375,12 +375,16 @@ def test_hint_redacts_answers_but_completion_keeps_text():
     assert "0 到 1" not in clean_output("数据被压缩到 0 到 1 之间", spaced)
 
 
-def test_assist_status_reports_unavailable_ollama(monkeypatch):
+def test_assist_status_reports_unavailable_ollama(tmp_path, monkeypatch):
     import server.answer_assist as assist
-    monkeypatch.setattr(assist, "OLLAMA_URL", "http://127.0.0.1:9")
+    from server.settings_store import SettingsStore
+
+    store = SettingsStore(tmp_path / "settings.sqlite")
+    store.save({"assistProvider": "ollama", "ollamaUrl": "http://127.0.0.1:9", "apiKey": ""})
+    monkeypatch.setattr(assist, "default_store", lambda: store)
     with TestClient(app) as client:
         body = client.get("/api/assist/status").json()
-    assert body["available"] is False
+    assert body["available"] is False and body["provider"] == "ollama" and body["reason"] == "ollama-down"
 
 
 def test_small_model_shapes_are_coerced_not_rejected():

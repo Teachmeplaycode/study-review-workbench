@@ -27,7 +27,7 @@ const tabs = computed<Tab[]>(() => {
 })
 
 const assistLabel = computed(() => {
-  if (!store.assist.enabled) return '本地辅助'
+  if (!store.assist.enabled) return 'AI 辅助'
   return store.assistStatus && store.assistStatus.reason !== 'ok' ? '辅助 · 未就绪' : '辅助已开'
 })
 
@@ -81,9 +81,9 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
       >
         <i class="dot" aria-hidden="true" />{{ assistLabel }}
       </button>
-      <div v-if="assistOpen" class="assist-popover" role="dialog" aria-label="本地模型辅助">
-        <p class="popover-title">本地模型辅助</p>
-        <p class="popover-text">填空、简答、翻译、写作和阅读简答可用分级提示。简答和写作可短续写，背诵可查找遗漏。使用已配置的 Ollama。</p>
+      <div v-if="assistOpen" class="assist-popover" role="dialog" aria-label="AI 辅助">
+        <p class="popover-title">AI 辅助</p>
+        <p class="popover-text">填空、简答、翻译、写作和阅读简答可请求分级提示。简答和写作可短续写，背诵可查找遗漏。</p>
         <AssistSwitch show-auto @settings="assistOpen = false" />
       </div>
     </div>

@@ -36,7 +36,7 @@ const batchStatus = {
 const stages = computed(() => {
   const labels = materialMode.value || job.value?.mode === 'knowledge'
     ? ['提炼知识点', '构建关系', '按知识点出题']
-    : ['识别文件', '整理题目', '本地复核']
+    : ['识别文件', '整理题目', 'AI 复核']
   const stage = job.value?.stage ?? ''
   let current = 0
   if (/关系|归纳完成/.test(stage)) current = 1

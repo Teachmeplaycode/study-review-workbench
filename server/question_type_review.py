@@ -32,19 +32,30 @@ F. 题面信息不足，无法分类。
 只输出一个大写字母 A–F。"""
 
 
-async def classify_question(client: httpx.AsyncClient, question: dict, model: str = "qwen3.5:9b") -> str | None:
+def question_type_data(question: dict) -> dict:
     stem = question["stem"]
     if len(stem) > 1600:
         stem = stem[:800] + "\n…\n" + stem[-800:]
-    data = {
+    return {
         "题干": stem,
         "选项": [f"{option['label']}. {option['text'][:160]}" for option in question["options"][:8]],
     }
+
+
+def parse_type_review(raw: str) -> str | None:
+    payload = json.loads(raw)
+    letter = payload.get("letter") if isinstance(payload, dict) else None
+    if not isinstance(letter, str) or letter not in "ABCDEF" or len(letter) != 1:
+        raise ValueError("题型分类缺少有效字母")
+    return TYPE_BY_LETTER.get(letter)
+
+
+async def classify_question(client: httpx.AsyncClient, question: dict, model: str = "qwen3.5:9b") -> str | None:
     response = await client.post("/api/chat", json={
         "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(question_type_data(question), ensure_ascii=False)},
         ],
         "stream": False,
         "think": False,

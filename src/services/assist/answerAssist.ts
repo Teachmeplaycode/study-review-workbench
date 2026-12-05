@@ -9,8 +9,7 @@ export type AssistSettings = {
   autoComplete: boolean
 }
 
-/** Why assist is or is not usable, so the UI never blames Ollama for a stale backend. */
-export type AssistReason = 'ok' | 'model-missing' | 'ollama-down' | 'backend-outdated' | 'backend-down'
+export type AssistReason = 'ok' | 'api-key-missing' | 'model-missing' | 'ollama-down' | 'backend-outdated' | 'backend-down'
 
 export type AssistStatus = {
   available: boolean
@@ -18,6 +17,9 @@ export type AssistStatus = {
   models: string[]
   defaultModel: string
   url: string
+  provider?: 'api' | 'ollama'
+  apiProvider?: 'deepseek' | 'openai'
+  fallback?: boolean
   version?: string
   error?: string
 }
@@ -46,15 +48,19 @@ export async function fetchAssistStatus(): Promise<AssistStatus> {
   // A 404 means the page is newer than the running backend (it predates the assist API).
   if (response.status === 404) return { ...empty, reason: 'backend-outdated' }
   if (!response.ok) return { ...empty, reason: 'backend-down' }
-  const data = await response.json() as Omit<AssistStatus, 'reason'> & { modelInstalled?: boolean }
-  const reason: AssistReason = !data.available ? 'ollama-down' : data.modelInstalled === false ? 'model-missing' : 'ok'
-  return { ...data, reason }
+  const data = await response.json() as Partial<AssistStatus> & { modelInstalled?: boolean }
+  const reason: AssistReason = data.reason ?? (!data.available ? 'ollama-down' : data.modelInstalled === false ? 'model-missing' : 'ok')
+  return { ...empty, ...data, reason }
 }
 
 export function assistStatusText(status: AssistStatus | null): string {
-  if (!status) return '正在检测本地模型…'
+  if (!status) return '正在检查辅助模型…'
+  const cloud = status.apiProvider === 'deepseek' ? 'DeepSeek' : '云端 API'
   switch (status.reason) {
-    case 'ok': return `已连接 Ollama ${status.version ?? ''} · ${status.defaultModel}`
+    case 'ok': return status.provider === 'api'
+      ? `${status.fallback ? '本地未就绪，当前使用 ' : ''}${cloud} · ${status.defaultModel}`
+      : `已连接 Ollama · ${status.defaultModel}`
+    case 'api-key-missing': return '请在「云端 API」填入 API Key，或在「用途分配」选择本地模型'
     case 'model-missing': return `Ollama 已连接，但还没有安装 ${status.defaultModel}，运行 ollama pull ${status.defaultModel}`
     case 'ollama-down': return status.error || `连接不到 Ollama（${status.url}）`
     case 'backend-outdated': return '后端还是旧版本，请重启 npm run dev:all 后刷新页面'
@@ -98,7 +104,7 @@ export async function requestAssist(request: AssistRequest): Promise<string> {
   })
   const payload = await response.json().catch(() => null)
   if (!response.ok || typeof payload?.text !== 'string') {
-    throw new Error(typeof payload?.detail === 'string' ? payload.detail : '本地辅助暂时不可用')
+    throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'AI 辅助暂时不可用')
   }
   return payload.text
 }

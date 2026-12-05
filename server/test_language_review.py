@@ -10,7 +10,10 @@ from server.settings_store import SettingsStore
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(language_review, "reviewer_settings", lambda: ({"generator": "ollama"}, "test-model"))
+    async def local_settings():
+        return {"generator": "ollama"}, "test-model"
+
+    monkeypatch.setattr(language_review, "reviewer_settings", local_settings)
     with TestClient(app) as test_client:
         yield test_client
 
@@ -79,13 +82,13 @@ def test_missing_required_material_has_no_fabricated_score(client, monkeypatch):
     assert response.status_code == 422 and "缺少判分所需的原文" in response.json()["detail"]
 
 
-def test_short_answer_uses_local_grader_when_cloud_key_is_missing(tmp_path, monkeypatch):
+def test_short_answer_uses_explicit_local_grader_without_a_cloud_key(tmp_path, monkeypatch):
     store = SettingsStore(tmp_path / "settings.sqlite")
-    store.save({"codeReviewer": "api", "codeReviewModel": "local-fallback", "apiKey": ""})
+    store.save({"codeReviewer": "ollama", "codeReviewModel": "test-local-grader", "apiKey": ""})
     monkeypatch.setattr(code_review, "default_store", lambda: store)
 
     async def chat(client, settings, system, parts, instruction, parse):
-        assert settings["generator"] == "ollama" and settings["ollamaModel"] == "local-fallback"
+        assert settings["generator"] == "ollama" and settings["ollamaModel"] == "test-local-grader"
         assert "得分点" in system and "接受意思一致的不同表述" in system
         assert json.loads(parts[0]["text"])["type"] == "short"
         return parse('{"score":50,"summary":"答对一个得分点","referenceAnswer":"精确率和召回率使用不同的分母。","issues":[]}')
@@ -96,7 +99,26 @@ def test_short_answer_uses_local_grader_when_cloud_key_is_missing(tmp_path, monk
             "type": "short", "stem": "比较精确率与召回率。", "answer": "它们都考察真正例。",
         })
     assert response.status_code == 200
-    assert response.json()["score"] == 50 and response.json()["model"] == "local-fallback"
+    assert response.json()["score"] == 50 and response.json()["model"] == "test-local-grader"
+
+
+def test_grading_uses_cloud_model_override_and_reports_missing_keys(tmp_path, monkeypatch):
+    store = SettingsStore(tmp_path / "settings.sqlite")
+    store.save({"reviewApiModel": "deepseek-v4-pro", "apiKey": ""})
+    monkeypatch.setattr(code_review, "default_store", lambda: store)
+
+    async def chat(client, settings, system, parts, instruction, parse):
+        assert settings["generator"] == "api" and settings["model"] == "deepseek-v4-pro"
+        return parse('{"score":90,"summary":"核心意思正确","referenceAnswer":"They worked together.","issues":[]}')
+
+    monkeypatch.setattr(ai_import, "chat_json", chat)
+    with TestClient(app) as client:
+        answer = {"type": "translation", "stem": "他们携手合作。", "answer": "They worked together."}
+        missing = client.post("/api/language/review", json=answer)
+        assert missing.status_code == 400 and "API Key" in missing.json()["detail"]
+        store.save({"apiKey": "mock-root-key"})
+        reviewed = client.post("/api/language/review", json=answer)
+    assert reviewed.status_code == 200 and reviewed.json()["model"] == "deepseek-v4-pro"
 
 
 @pytest.mark.parametrize("score", [True, -5, 105, float("nan")])
