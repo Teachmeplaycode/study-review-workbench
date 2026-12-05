@@ -141,7 +141,7 @@
 }
 
 .code-ghost-text {
-  color: #76767a;
+  color: var(--muted);
   font-style: italic;
   pointer-events: none;
 }
@@ -154,6 +154,10 @@
 .code-editor-host .cm-editor {
   height: clamp(260px, 42dvh, 460px);
   color: var(--ink);
+}
+
+.code-editor-host .cm-content .cm-placeholder {
+  color: var(--muted);
 }
 
 .code-editor-host .cm-scroller {

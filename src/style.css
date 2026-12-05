@@ -5,10 +5,10 @@
   --panel: rgb(255 255 255 / 88%);
   --panel-solid: #ffffff;
   --panel-raised: #ffffff;
-  --ink: #101217;
-  --ink-soft: #2b2e36;
-  --muted: #5a5d68;
-  --faint: #8a8d98;
+  --ink: #000;
+  --ink-soft: #151515;
+  --muted: #202020;
+  --faint: #303030;
   --line: rgb(16 18 23 / 10%);
   --line-strong: rgb(16 18 23 / 22%);
   --blue: #1e2be0;
@@ -59,6 +59,11 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+}
+
+:where(input, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 1;
 }
 
 button {
@@ -603,11 +608,11 @@ p {
 }
 
 .question-editor.disabled {
-  opacity: 0.58;
+  background: var(--soft);
 }
 
 .question-editor.ignored {
-  opacity: 0.72;
+  background: var(--soft);
   border-style: dashed;
 }
 

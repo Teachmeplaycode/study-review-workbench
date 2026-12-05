@@ -302,7 +302,7 @@ kbd {
 
 button:disabled,
 input:disabled {
-  opacity: 0.42;
+  opacity: 0.62;
 }
 
 .chips {
@@ -344,7 +344,7 @@ input:disabled {
 }
 
 .chip[aria-pressed='true'] .chip-count {
-  color: rgb(30 43 224 / 60%);
+  color: var(--blue-deep);
 }
 
 .chip--static {
@@ -671,7 +671,7 @@ progress::-moz-progress-bar { background: var(--blue); }
 }
 
 .app-tabs button:disabled {
-  opacity: 0.35;
+  opacity: 0.6;
 }
 
 .header-spacer {
@@ -2362,9 +2362,9 @@ progress::-moz-progress-bar { background: var(--blue); }
   font-size: 12.5px;
 }
 
-.result-review.correct header strong { background: var(--mint-wash); color: var(--mint); }
-.result-review.wrong header strong { background: var(--alert-wash); color: var(--alert); }
-.result-review.partial header strong { background: #fbf1dd; color: var(--amber); }
+.result-review.correct header strong { background: var(--mint-wash); color: var(--ink); }
+.result-review.wrong header strong { background: var(--alert-wash); color: var(--ink); }
+.result-review.partial header strong { background: #fbf1dd; color: var(--ink); }
 
 .result-review header strong + span {
   color: var(--muted);
