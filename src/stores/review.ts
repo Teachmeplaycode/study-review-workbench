@@ -42,7 +42,7 @@ import {
   saveMistakes,
   saveSnapshot,
 } from '../services/db/indexedDb'
-import { applyLanguageReview, canSelfAssessResult, gradeQuestion, gradeQuiz, isScoreIncluded, summarizeScore, usesRuleBasedScore } from '../services/grading/grader'
+import { applyLanguageReview, canSelfAssessResult, gradeQuestion, gradeQuiz, isManualAssessment, isScoreIncluded, summarizeScore, usesRuleBasedScore } from '../services/grading/grader'
 import { PRACTICE_QUESTION_TYPES } from '../types'
 import { defaultCodeLanguage, runCode } from '../services/judge/codeJudge'
 import { rescanPageWithBrowserOcr } from '../services/importers/browserOcr'
@@ -51,6 +51,7 @@ import { buildQuestionsFromImport, buildQuestionsFromOcrPages } from '../service
 import { importedAssetsToStudyAssets } from '../services/importers/ocrVisuals'
 import { createManualVisualQuestion } from '../services/questions/manualVisualQuestion'
 import { isPracticeQuestion, needsReadingPassage } from '../services/questions/questionTypes'
+import { restoreLegacyWriting } from '../services/questions/legacyWriting'
 import { buildQuizSession } from '../services/quiz/session'
 import { aiRequest, getAiSettings, PENDING_IMPORT_KEY, startAiImport, startKnowledgeImport, waitForAiImport } from '../services/importers/aiImporter'
 import { fetchAssistStatus, hintPenalty, writeAssistSettings, type AssistSettings } from '../services/assist/answerAssist'
@@ -128,7 +129,8 @@ export const useReviewStore = defineStore('review', {
       const studySet = this.recentSets.find((item) => item.id === draft?.studySetId)
       if (draft && studySet) {
         await this.loadStudySet(studySet, true)
-        this.quizQuestions = draft.questions.filter((question) => !needsReadingPassage(question, studySet.origin))
+        this.quizQuestions = draft.questions.map((question) => restoreLegacyWriting(question, studySet.sourceFile))
+          .filter((question) => !needsReadingPassage(question, studySet.origin))
         if (this.quizQuestions.length) {
           this.answers = draft.answers
           this.codeSubmissions = draft.codeSubmissions ?? {}
@@ -413,8 +415,17 @@ export const useReviewStore = defineStore('review', {
       this.hintUsage = {}
       this.unlockedIndex = 1
       this.currentSet = cloneStudySet(studySet)
+      const activeSet = this.currentSet
+      const questions = activeSet.questions.map((question) => restoreLegacyWriting(question, studySet.sourceFile))
+      const repaired = questions.some((question, index) => question !== activeSet.questions[index])
+      if (repaired) {
+        activeSet.questions = questions
+        this.recentSets = this.recentSets.map((set) => set.id === studySet.id ? { ...set, questions } : set)
+      }
       this.quizConfig.count = Math.min(20, Math.max(1, studySet.questions.length))
       this.unlockTo(1)
+      if (repaired) await saveStudySet(activeSet)
+      if (this.currentSet !== activeSet) return
       this.reviewStats = await listReviewStats(studySet.id)
       this.knowledgeStats = await listKnowledgeStats(studySet.id)
       ;[this.mistakes, this.snapshots] = await Promise.all([listMistakes(studySet.id), listSnapshots(studySet.id)])
@@ -1033,7 +1044,12 @@ export const useReviewStore = defineStore('review', {
       const attempt = this.latestAttempt
       const showingAttempt = Boolean(this.results.length && this.attemptId === attempt?.id)
       if (!attempt || attempt.studySetId !== this.currentSet.id || (this.quizQuestions.length && !showingAttempt)) return
-      const results = (showingAttempt ? this.results : attempt.results).map((result) => ({ ...result }))
+      const sourceFile = this.currentSet.sourceFile
+      const results = (showingAttempt ? this.results : attempt.results).map((result) => {
+        const question = restoreLegacyWriting(result.question, sourceFile)
+        if (question === result.question || isManualAssessment(result)) return { ...result }
+        return { ...gradeQuestion(question, result.userAnswer), hintsUsed: result.hintsUsed }
+      })
       this.attemptId = attempt.id
       this.results = results
       this.resultFilter = 'all'
@@ -1046,7 +1062,10 @@ export const useReviewStore = defineStore('review', {
       try {
         await this.reviewLanguageAnswers(results, isCurrent, true)
         if (!isCurrent()) return
-        if (results.some((result, i) => result.languageReview && !attempt.results[i].languageReview)) {
+        if (results.some((result, i) => {
+          const prior = attempt.results[i]
+          return result.languageReview && (!prior.languageReview || restoreLegacyWriting(prior.question, sourceFile) !== prior.question)
+        })) {
           await reviseAttemptLanguageReviews({ ...attempt, results })
           const [attempts, stats, mistakes] = await Promise.all([
             listAttempts(attempt.studySetId), listReviewStats(attempt.studySetId), listMistakes(attempt.studySetId),
@@ -1057,10 +1076,8 @@ export const useReviewStore = defineStore('review', {
           this.reviewStats = stats
           this.mistakes = mistakes
           if (saved) {
-            const failures = new Map(results.filter((result) => result.detail.startsWith('AI 判题未完成')).map((result) => [result.question.id, result.detail]))
-            this.results = saved.results.map((result) => !result.languageReview && failures.has(result.question.id)
-              ? { ...result, detail: failures.get(result.question.id)! }
-              : result)
+            const failures = new Map(results.filter((result) => result.detail.startsWith('AI 判题未完成')).map((result) => [result.question.id, result]))
+            this.results = saved.results.map((result) => failures.get(result.question.id) ?? result)
           }
         } else {
           this.results = [...results]

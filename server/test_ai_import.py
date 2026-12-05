@@ -325,7 +325,7 @@ def test_material_import_passes_opt_in_search_to_generation(tmp_path, monkeypatc
         searches.append(query)
         return [{'url': 'https://example.com/exercises'}]
 
-    async def generate_questions(chat, points, per_point, types, progress, *, search_exercises=None):
+    async def generate_questions(chat, points, per_point, types, progress, *, search_exercises=None, writing_language=None):
         if search_exercises:
             assert await search_exercises(points[0]['title']) == [{'url': 'https://example.com/exercises'}]
         return [], []

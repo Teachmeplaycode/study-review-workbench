@@ -7,6 +7,7 @@ export type QuestionType = (typeof QUESTION_TYPES)[number]
 
 export type ReadingWritingQuestionType = (typeof READING_WRITING_QUESTION_TYPES)[number]
 export type MathQuestionType = (typeof MATH_QUESTION_TYPES)[number]
+export type AnswerLanguage = 'en' | 'zh'
 export type MathResponse = [result: string, working: string, image: string]
 
 export type QuestionOption = {
@@ -91,6 +92,7 @@ export type ParsedQuestion = {
   options: QuestionOption[]
   answer: string
   explanation?: string
+  answerLanguage?: AnswerLanguage
   reference?: QuestionReference
   answerSource?: 'source' | 'ai' | 'missing'
   sourceLabel?: string

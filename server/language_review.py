@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 from . import ai_import
 from .code_review import reviewer_settings
 from .settings_store import default_store, role_model_settings
+from .writing_language import WRITING_LANGUAGE_NAMES, WritingLanguage, dominant_prose_language, required_writing_language
 
 router = APIRouter(prefix="/api/language")
 VISUAL_TYPES = {"calculation", "drawing", "proof"}
@@ -95,6 +96,7 @@ class LanguageReviewInput(BaseModel):
     submittedBlanks: Optional[list[BlankAnswer]] = Field(default=None, max_length=100)
     expectedBlanks: Optional[list[BlankAliases]] = Field(default=None, max_length=100)
     authoritativeScore: Optional[float] = Field(default=None, ge=0, le=100)
+    answerLanguage: Optional[WritingLanguage] = None
     image: Optional[str] = None
     problemImage: Optional[str] = None
 
@@ -140,7 +142,8 @@ class IncompleteMaterial(Exception):
     """The model cannot determine an answer from the supplied question material."""
 
 
-def parse_language_review(raw: str, answer: str, *, has_answer_image: bool = False, authoritative_score: float | None = None) -> dict:
+def parse_language_review(raw: str, answer: str, *, has_answer_image: bool = False,
+                          authoritative_score: float | None = None, writing_language: Optional[WritingLanguage] = None) -> dict:
     result = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
     if not isinstance(result, dict):
         raise ValueError("评分结果必须为 JSON 对象")
@@ -156,12 +159,16 @@ def parse_language_review(raw: str, answer: str, *, has_answer_image: bool = Fal
         raise ValueError("summary 和 referenceAnswer 必须为非空文本")
     if not isinstance(rows, list):
         raise ValueError("issues 必须为数组")
+    if writing_language and dominant_prose_language(reference) not in (None, writing_language):
+        raise ValueError(f"referenceAnswer 必须使用{WRITING_LANGUAGE_NAMES[writing_language]}撰写")
     issues = []
     normalized_answer = " ".join(answer.split())
     for row in rows:
         if not isinstance(row, dict) or any(not isinstance(row.get(key), str) for key in ("original", "suggestion", "reason")):
             continue
         original, suggestion, reason = (row[key].strip() for key in ("original", "suggestion", "reason"))
+        if writing_language and dominant_prose_language(suggestion) not in (None, writing_language):
+            raise ValueError(f"作文改写 suggestion 必须使用{WRITING_LANGUAGE_NAMES[writing_language]}，中文说明请写在 reason")
         if " ".join(original.split()) not in normalized_answer:
             if not has_answer_image:
                 continue
@@ -208,10 +215,30 @@ def review_parts(data: LanguageReviewInput) -> list[dict]:
     return parts
 
 
-def review_prompt(data: LanguageReviewInput, visual: bool) -> str:
+def review_prompt(data: LanguageReviewInput, visual: bool, writing_policy: str = "") -> str:
     rubric = CHOICE_RUBRIC if data.type in {"reading", "passage_cloze"} and data.options else RUBRIC_BY_TYPE[data.type]
     context = f"{REVIEW_CONTEXT}\n{VISUAL_CONTEXT}" if visual else REVIEW_CONTEXT
-    return f"{context}\n{rubric}\n{REVIEW_OUTPUT}"
+    return "\n".join(part for part in (context, rubric, writing_policy, REVIEW_OUTPUT) if part)
+
+
+def writing_review_policy(data: LanguageReviewInput) -> tuple[Optional[WritingLanguage], str]:
+    if data.type != "writing":
+        return None, ""
+    required = required_writing_language(data.stem) or data.answerLanguage
+    output = (
+        "以题面的明确作答语言要求为先，其次用题库提供的 answerLanguage。中文题干和中文评语都不能证明要求用中文写。"
+        "题面和题库没有明确语言要求时，接纳学生选用的语言，不因中英文的选择扣分。"
+        "summary 和 reason 可以用中文。referenceAnswer 要用应答语言写范文，suggestion 给直接可用的同语种替换句或片段。"
+        "如果旧范文用了不同语言，忽略旧范文的语言并按本次要求重写。"
+        "逐条核对题目要求与原文证据，未规定最低字数时只评内容是否充分。"
+        "范文遵循题目要求的字数，未规定时用简短范文。最多列出三个关键问题，每个 original 只引用相关的一个短片段。"
+    )
+    if required:
+        return required, f"{output} 本题的作答语言为{WRITING_LANGUAGE_NAMES[required]}。"
+    fallback = dominant_prose_language(data.answer) or dominant_prose_language(data.passage) or dominant_prose_language(data.stem)
+    if fallback:
+        output += f" 若无明确语言要求，本次按{WRITING_LANGUAGE_NAMES[fallback]}范文和改写反馈。"
+    return fallback, output
 
 
 @router.post("/review")
@@ -224,6 +251,7 @@ async def review_language(data: LanguageReviewInput):
         raise HTTPException(422, "请输入作答或上传作答图片" if visual else "请输入作答")
     settings, model = vision_reviewer_settings() if visual else await reviewer_settings()
     local = settings["generator"] == "ollama"
+    writing_language, writing_policy = writing_review_policy(data)
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(120 if local else 90, connect=10), trust_env=not local) as client:
             options = {}
@@ -238,11 +266,12 @@ async def review_language(data: LanguageReviewInput):
                 )
                 if data.type == "calculation":
                     instruction += "最终结果出错时，已经正确完成的计算过程仍得相应步骤分。"
-            result = await ai_import.chat_json(client, settings, review_prompt(data, visual), review_parts(data),
+            result = await ai_import.chat_json(client, settings, review_prompt(data, visual, writing_policy), review_parts(data),
                                                instruction,
                                                lambda raw: parse_language_review(
                                                    raw, student_text, has_answer_image=bool(data.image),
                                                    authoritative_score=data.authoritativeScore,
+                                                   writing_language=writing_language,
                                                ),
                                                **options)
     except IncompleteMaterial as error:

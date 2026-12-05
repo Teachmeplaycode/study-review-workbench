@@ -72,6 +72,7 @@ export async function requestLanguageReview(result: GradedQuestion, assetUrl?: s
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       type,
+      answerLanguage: type === 'writing' ? question.answerLanguage : undefined,
       stem: stem.slice(0, 8000),
       passage: question.passage?.slice(0, 12000),
       answer: answer.slice(0, 12000),

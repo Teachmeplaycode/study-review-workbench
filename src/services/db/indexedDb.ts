@@ -3,6 +3,7 @@ import type { Attempt, GradedQuestion, GradeStatus, KnowledgeStat, MasterySnapsh
 import { isManualAssessment, summarizeScore } from '../grading/grader'
 import { applyResults, mistakeId } from '../mistakes/mistakeBook'
 import { restoreQuestionType } from '../questions/questionTypes'
+import { restoreLegacyWriting } from '../questions/legacyWriting'
 
 const DEFERRED_BY_USER = '保留为待复习'
 
@@ -42,7 +43,7 @@ export async function reviseAttemptLanguageReviews(attempt: Attempt): Promise<vo
   const candidates = new Map(attempt.results.filter((result) => result.languageReview).map((result) => [result.question.id, result]))
   if (!candidates.size) return
   const db = await getDb()
-  const tx = db.transaction(['attempts', 'reviewStats', 'mistakes'], 'readwrite')
+  const tx = db.transaction(['attempts', 'reviewStats', 'mistakes', 'studySets'], 'readwrite')
   const attempts = tx.objectStore('attempts')
   const stats = tx.objectStore('reviewStats')
   const mistakes = tx.objectStore('mistakes')
@@ -52,17 +53,22 @@ export async function reviseAttemptLanguageReviews(attempt: Attempt): Promise<vo
       await tx.done
       return
     }
+    const sourceFile = (await tx.objectStore('studySets').get(saved.studySetId))?.sourceFile
+    let history: Attempt[] | undefined
     let changed = false
     for (const pending of saved.results) {
-      if (pending.languageReview || pending.codeReview || isManualAssessment(pending)) continue
+      const question = restoreLegacyWriting(pending.question, sourceFile)
+      const repairedWriting = question !== pending.question
+      if ((pending.languageReview && !repairedWriting) || pending.codeReview || isManualAssessment(pending)) continue
       const grade = candidates.get(pending.question.id)
-      if (!grade?.languageReview || grade.question.type !== pending.question.type ||
-        grade.question.stem !== pending.question.stem || grade.question.passage !== pending.question.passage ||
-        grade.question.answer !== pending.question.answer ||
+      if (!grade?.languageReview || grade.question.type !== question.type ||
+        grade.question.stem !== question.stem || grade.question.passage !== question.passage ||
+        grade.question.answer !== question.answer || grade.question.answerLanguage !== question.answerLanguage ||
         JSON.stringify(grade.userAnswer) !== JSON.stringify(pending.userAnswer)) continue
 
       const previousStatus = pending.status
       const previousScore = pending.score
+      pending.question = question
       pending.languageReview = grade.languageReview
       pending.aiFeedbackOnly = grade.aiFeedbackOnly
       pending.expectedAnswer = grade.expectedAnswer
@@ -79,8 +85,22 @@ export async function reviseAttemptLanguageReviews(attempt: Attempt): Promise<vo
         await stats.put(stat)
         const mistake = await mistakes.get(mistakeId(saved.studySetId, pending.question.id))
         if ((mistake?.resolvedAt ?? 0) <= saved.createdAt) {
-          const { changed } = applyResults(mistake ? [mistake] : [], [pending], saved.studySetId, saved.createdAt)
-          await Promise.all(changed.map((entry) => mistakes.put(cloneForDb(entry))))
+          if (repairedWriting && (previousStatus === 'wrong' || previousStatus === 'partial')) {
+            if (!mistake) continue
+            if (pending.status === 'wrong' || pending.status === 'partial') {
+              await mistakes.put({ ...mistake, lastStatus: pending.status, lastScore: pending.score })
+              continue
+            }
+            history ??= (await attempts.index('studySetId').getAll(saved.studySetId)).sort((a, b) => a.createdAt - b.createdAt)
+            const rebuilt = replayMistake(history, saved, pending.question.id)
+            if (rebuilt) await mistakes.put({ ...rebuilt, reason: mistake.reason, note: mistake.note })
+            else if (mistake.reason || mistake.note.trim()) {
+              await mistakes.put({ ...mistake, wrongCount: 0, lastStatus: pending.status, lastScore: pending.score, resolved: true, resolvedAt: saved.createdAt })
+            } else await mistakes.delete(mistake.id)
+          } else {
+            const { changed } = applyResults(mistake ? [mistake] : [], [pending], saved.studySetId, saved.createdAt)
+            await Promise.all(changed.map((entry) => mistakes.put(cloneForDb(entry))))
+          }
         }
       }
     }
@@ -94,6 +114,19 @@ export async function reviseAttemptLanguageReviews(attempt: Attempt): Promise<vo
     await tx.done.catch(() => {})
     throw error
   }
+}
+
+function replayMistake(history: Attempt[], repaired: Attempt, questionId: string): MistakeEntry | undefined {
+  let entry: MistakeEntry | undefined
+  for (const attempt of history) {
+    const source = attempt.id === repaired.id ? repaired : attempt
+    const result = source.results.find((item) => item.question.id === questionId)
+    if (result) {
+      const { changed } = applyResults(entry ? [entry] : [], [result], repaired.studySetId, source.createdAt)
+      entry = changed[0] ?? entry
+    }
+  }
+  return entry
 }
 
 type ReviewDb = DBSchema & {

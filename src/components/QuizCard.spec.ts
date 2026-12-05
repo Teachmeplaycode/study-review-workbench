@@ -78,6 +78,22 @@ it('renders each marked blank with its own position even without a reference ans
   wrapper.unmount()
 })
 
+it('labels the requested language for writing independently of the prompt language', async () => {
+  const question = { ...openQuestion('writing'), stem: '描述一处你喜爱的自然景观。' }
+  const { wrapper } = mountQuiz({ ...question, answerLanguage: 'en' }, '', false)
+  expect(wrapper.get('.essay-box > span').text()).toBe('用英文写作')
+  expect(wrapper.get('textarea').attributes('lang')).toBe('en')
+
+  await wrapper.setProps({ question: { ...question, answerLanguage: 'zh' } })
+  expect(wrapper.get('.essay-box > span').text()).toBe('用中文写作')
+  expect(wrapper.get('textarea').attributes('lang')).toBe('zh')
+
+  await wrapper.setProps({ question })
+  expect(wrapper.get('.essay-box > span').text()).toBe('输入你的作文')
+  expect(wrapper.get('textarea').attributes('lang')).toBeUndefined()
+  wrapper.unmount()
+})
+
 describe('image question answers', () => {
   const question: QuizQuestion = {
     ...openQuestion('reading'),

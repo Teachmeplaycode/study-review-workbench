@@ -76,6 +76,64 @@ def test_open_ended_reviews_keep_full_question_material(client, monkeypatch, kin
     assert response.status_code == 200 and response.json()["score"] == 92
 
 
+@pytest.mark.parametrize("stem,configured,reference,language,required", [
+    ("题目：______之美。提示：写出景物的静态美和动态美。", None, "The Beauty of Snow\nSnow settles quietly over the park.", "英语", False),
+    ("写一篇短文，描述大学生活。", "en", "The first weeks on campus were busy and rewarding.", "英语", True),
+    ("Please write an essay in Chinese about the beauty of snow.", "en", "雪花纷纷，给宁静的公园披上了白衣。", "中文", True),
+    ("请用英文写一篇短文，描写你最喜欢的季节。", "zh", "I love winter because the snow is so quiet.", "英语", True),
+    ("写一封不少于 80 词的英文邮件，请同学推荐冬季旅行目的地。", None, "Could you recommend a good place to visit this winter?", "英语", True),
+    ("Write an English essay titled “The Beauty of …”. Describe the scene in motion.", "zh", "Snowflakes dance in the winter air.", "英语", True),
+])
+def test_writing_grades_the_correct_response_language(client, monkeypatch, stem, configured, reference, language, required):
+    essay = "The beauty of snow. The snowflakes float through the sky and bring me peace."
+
+    async def chat(client, settings, system, parts, instruction, parse, **options):
+        question = json.loads(parts[0]["text"])
+        assert question.get("answerLanguage") == configured
+        assert question["reference"] == "静静的雪花落满了公园。"
+        assert "中文题干和中文评语都不能证明要求用中文写" in system
+        assert "不因中英文的选择扣分" in system
+        expected = f"本题的作答语言为{language}" if required else f"本次按{language}范文和改写"
+        assert expected in system
+        return parse(json.dumps({"score": 81, "summary": "围绕题目描写了景物", "referenceAnswer": reference, "issues": []}))
+
+    monkeypatch.setattr(ai_import, "chat_json", chat)
+    response = client.post("/api/language/review", json={
+        "type": "writing", "stem": stem, "answer": essay, "answerLanguage": configured,
+        "reference": "静静的雪花落满了公园。",
+    })
+    assert response.status_code == 200 and response.json()["referenceAnswer"] == reference
+
+
+def test_writing_uses_model_repair_for_a_wrong_language_reference(monkeypatch):
+    async def settings():
+        return {"generator": "api", "provider": "deepseek", "model": "text-model", "apiKey": "mock-key",
+                "baseUrl": "https://api.example/v1"}, "text-model"
+
+    monkeypatch.setattr(language_review, "reviewer_settings", settings)
+    calls = []
+
+    def provider(request):
+        messages = json.loads(request.content)["messages"]
+        calls.append(messages)
+        if len(calls) == 2:
+            assert "referenceAnswer 必须使用英语撰写" in json.dumps(messages[-1], ensure_ascii=False)
+        reference = "伴着轻风，第一片雪花飘到了屋顶上。" if len(calls) == 1 else "The first snowflake landed on the roof."
+        content = json.dumps({"score": 80, "summary": "描写完整", "referenceAnswer": reference, "issues": []})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    make_client = httpx.AsyncClient
+    transport = httpx.MockTransport(provider)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: make_client(transport=transport, **kwargs))
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={
+            "type": "writing", "stem": "题目：______之美。描写一种自然现象。",
+            "answer": "Snowflakes fall like tiny stars and cover the roofs in white.",
+        })
+    assert response.status_code == 200 and response.json()["referenceAnswer"] == "The first snowflake landed on the roof."
+    assert len(calls) == 2
+
+
 def test_fill_in_uses_explanation_when_key_is_missing_and_keeps_blank_positions(client, monkeypatch):
     stem = 'Fill in the blank with a phrase that means “主要原因”: ____ is that people lack awareness.'
 

@@ -49,6 +49,11 @@ function patchType(event: Event) {
   emit('patch', props.question.id, { type: (event.target as HTMLSelectElement).value as QuestionType })
 }
 
+function patchAnswerLanguage(event: Event) {
+  const language = (event.target as HTMLSelectElement).value
+  emit('patch', props.question.id, { answerLanguage: language === 'en' || language === 'zh' ? language : undefined })
+}
+
 function patchAliases(event: Event) {
   const value = (event.target as HTMLTextAreaElement).value
   const rows = props.question.type === 'passage_cloze' ? value.split('\n') : [value.replaceAll('\n', '|')]
@@ -111,6 +116,14 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
       <label class="field">
         <span>题干</span>
         <textarea :value="question.stem" rows="2" @input="patchText('stem', $event)" />
+      </label>
+      <label v-if="question.type === 'writing'" class="field">
+        <span>作答语言</span>
+        <select :value="question.answerLanguage || ''" @change="patchAnswerLanguage">
+          <option value="">自动判断</option>
+          <option value="en">英文</option>
+          <option value="zh">中文</option>
+        </select>
       </label>
 
       <div v-if="allowsOptions || (question.suggestedType && question.options.length)" class="option-list">

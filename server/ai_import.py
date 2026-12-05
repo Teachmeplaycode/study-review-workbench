@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from .ocr_core import RUNTIME_ROOT
 from .question_type_review import QUESTION_TYPE_NAMES, classify_question, question_type_data, SYSTEM_PROMPT as TYPE_REVIEW_PROMPT, parse_type_review
 from .settings_store import SettingsStore, api_status, ollama_status, resolve_role_model, set_default_store
+from .writing_language import required_writing_language
 
 MAX_FILE_BYTES = 25 * 1024 * 1024
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".docx"}
@@ -68,7 +69,7 @@ tests 只抄录原题中完整且成对的标准输入与标准输出示例，�
 语言题使用五种独立题型：reading（阅读理解）、writing（写作）、passage_cloze（完形、语境填空）、translation（翻译）、vocabulary（词汇、短语）。有选项或空位也仍使用对应题型，不归入普通 choice 或 blank。题干仅用英文写的其他学科题仍按实际作答形式分类。
 reading 的 stem 包含可作答的阅读材料与提问。有选项时只在 options 保留全部原选项，answer 填原始正确选项字母；原文没有答案时留空。开放阅读题 options 为空，保留原有参考答案。
 passage_cloze 用 ______ 标出每个空。每个空有独立选项时拆成单空题，stem 保留足以作答的语篇并标明作答的空，options 填这个空的选项，answer 填原文的正确选项字母。多个空共享词库时可用填空作答，stem 保留词库，blankAnswers 填实际单词而非字母。
-vocabulary、无选项的 passage_cloze 和 translation 的 blankAnswers 是按空位排列的别名二维数组，词汇、翻译只有一个组。原文列了答案就填写这一字段，无法核对时不编写别名。writing 保留原有范文或评分要点，不填写 blankAnswers。
+vocabulary、无选项的 passage_cloze 和 translation 的 blankAnswers 是按空位排列的别名二维数组，词汇、翻译只有一个组。原文列了答案就填写这一字段，无法核对时不编写别名。writing 保留原有范文或评分要点，不填写 blankAnswers。写作语言能从原题或考试背景确定时，填写 answerLanguage（en 为英语，zh 为中文）。不要把题目讲解语言当成作答要求，也不要更改原题规定的语言。
 语言题字段示例（仅示意关键字段，不输出示例题）：
 原文「写出‘发生’的两个英语短语。Answer: happen; take place」可用 {"type":"vocabulary","answer":"happen / take place","answerSource":"source","blankAnswers":[["happen","take place"]]}，这两个表达是同一答案组。
 原文「He ______ the store and ______ milk. 答案：第一空 visited 或 went to；第二空 bought」可用 {"type":"passage_cloze","answer":"visited / went to；bought","answerSource":"source","blankAnswers":[["visited","went to"],["bought"]]}。
@@ -382,6 +383,7 @@ class AiImportService:
         types = list(options.get("types") or [])
         per_point = int(options.get("perPoint", 2))
         wants_reading = "reading" in types
+        wants_writing = "writing" in types
         text = ""
         remote_file = None
         if isinstance(content, str) or extension in TEXT_EXTENSIONS or (extension == ".pdf" and (settings["generator"] == "ollama" or settings["provider"] != "deepseek")):
@@ -390,15 +392,15 @@ class AiImportService:
             chunks = study_agent.chunk_material(text, 7000 if settings["generator"] == "ollama" else 24000)
             progress(totalBatches=len(chunks))
             points = await study_agent.extract_knowledge(
-                chat, [[{"type": "text", "text": chunk}] for chunk in chunks], progress, reading=wants_reading,
+                chat, [[{"type": "text", "text": chunk}] for chunk in chunks], progress, reading=wants_reading, writing=wants_writing,
             )
         else:
             if settings["generator"] == "ollama":
                 raise ValueError("本地模型只能读取文字资料，图片请改用云端 API")
             progress(stage="识别文件与版面", totalBatches=1)
             parts, remote_file = await self.file_parts(client, settings, filename, content, extension)
-            points = await study_agent.extract_knowledge(chat, [parts], progress, paged=True, reading=wants_reading)
-            if wants_reading and extension == ".pdf":
+            points = await study_agent.extract_knowledge(chat, [parts], progress, paged=True, reading=wants_reading, writing=wants_writing)
+            if (wants_reading or wants_writing) and extension == ".pdf":
                 try:
                     text = extract_text(content, extension)
                 except (ValueError, RuntimeError):
@@ -422,6 +424,7 @@ class AiImportService:
 
         questions, warnings = await study_agent.generate_questions(
             chat, points, per_point, types, progress, search_exercises=search_exercises,
+            writing_language=study_agent.source_writing_language(Path(filename).stem, text) if wants_writing else None,
         )
         if wants_reading:
             from .reading_material import build_reading_questions
@@ -623,6 +626,10 @@ def normalize_batch(raw, generated=False):
             "answer": answer.strip(), "explanation": str(item.get("explanation") or ""), "answerSource": source,
             "sourceLabel": str(item.get("sourceLabel") or ""), "blankAnswers": blanks,
             "raw": stem, "confidence": 0.85 if source == "source" or generated else 0.65, "warnings": warnings, "enabled": True})
+        if kind == "writing":
+            answer_language = required_writing_language(stem) or item.get("answerLanguage")
+            if answer_language in ("en", "zh"):
+                questions[-1]["answerLanguage"] = answer_language
         refs = item.get("knowledgeIds")
         if generated and isinstance(refs, list):
             questions[-1]["knowledgeRefs"] = [ref for ref in refs if isinstance(ref, str)][:6]

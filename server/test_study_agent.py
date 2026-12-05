@@ -200,6 +200,80 @@ def test_material_search_imports_web_exercises_and_fills_gaps_from_notes(tmp_pat
     asyncio.run(run())
 
 
+def test_cet_writing_rejects_chinese_compositions_and_unrelated_english_prompts(tmp_path):
+    async def run():
+        original_stems = [
+            "请以《这里真美》为题写一篇文章。字数400字左右。",
+            "Write an English essay about online advertising.",
+            "请用英语写一篇短文，向外国游客介绍 Taihu Lake。",
+        ]
+        web_items = [
+            {"type": "writing", "stem": stem, "answer": "", "answerLanguage": "en",
+             "sourceIndex": index, "knowledgeIds": ["k1"]}
+            for index, stem in enumerate(original_stems, 1)
+        ]
+        generated = [
+            {"type": "writing", "stem": "请用中文介绍太湖。", "answer": "太湖风景秀丽，值得一游。", "knowledgeIds": ["k1"]},
+            {"type": "writing", "stem": "请写一篇约100词的英语短文，向外国朋友介绍太湖。",
+             "answer": "Taihu Lake is known for its unique scenery. Its wide waters and quiet shores offer visitors a clear view of its natural beauty.",
+             "knowledgeIds": ["k1"]},
+        ]
+        queries = []
+
+        def handler(request):
+            request_data = json.loads(request.content)
+            if request.url.path == "/v1/tools/search":
+                query = request_data["query"]
+                queries.append(query)
+                assert "English writing prompt" in query
+                return httpx.Response(200, json={"results": [
+                    {"title": f"Writing task {i}", "url": f"https://example.org/{i}", "content": stem}
+                    for i, stem in enumerate(original_stems, 1)
+                ]})
+            system = request_data["messages"][0]["content"]
+            user = request_data["messages"][1]["content"]
+            if system == KNOWLEDGE_PROMPT:
+                content = {"points": [{
+                    "title": "自然景观表达", "summary": "自然风光用 natural beauty，太湖译为 Taihu Lake。",
+                    "keyPoints": ["风景独特：unique scenery", "太湖：Taihu Lake"], "terms": ["Taihu Lake", "unique scenery"],
+                    "importance": 3,
+                }], "hasMore": False}
+            elif system == EXERCISE_PROMPT:
+                assert json.loads(user[0]["text"])["points"][0]["writingLanguage"] == "en"
+                content = {"questions": web_items, "hasMore": False}
+            else:
+                assert system == QUESTION_PROMPT
+                assert any("写作题须要求用英语作答" in part["text"] for part in user)
+                content = {"questions": generated, "hasMore": False}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(content)}}]})
+
+        service = AiImportService(tmp_path / "ai.sqlite", transport=httpx.MockTransport(handler))
+        service.save_settings(AiSettingsInput(apiKey="mock-test-key"))
+        job = await service.create_job("四六级翻译特色词汇.txt", "这是一份中文讲解的资料。太湖是中国的自然景观。",
+                                       "material", {"types": ["writing"], "search": True, "perPoint": 1})
+        await service.tasks[job["id"]]
+        done = service.get_job(job["id"])
+        assert done["status"] == "complete", done["error"]
+        mined, local = done["result"]["questions"]
+        assert mined["reference"]["url"] == "https://example.org/3"
+        assert mined["answerLanguage"] == local["answerLanguage"] == "en"
+        assert local["stem"] == generated[1]["stem"]
+        assert queries == ["Taihu Lake English writing prompt"]
+
+    asyncio.run(run())
+
+
+def test_writing_language_respects_chinese_material_and_english_notes():
+    from server.study_agent import source_writing_language, valid_writing
+
+    assert source_writing_language("Notes", "These descriptions show how authors organize paragraphs around a central theme.") == "en"
+    assert source_writing_language("语文作文练习", "This introductory page is written in English.") == "zh"
+    point = {"title": "家乡风景", "summary": "用准确的细节描述家乡风景。"}
+    question = {"type": "writing", "stem": "Write a paragraph in Chinese about your 家乡风景。", "answer": ""}
+    assert valid_writing(question, [point], "zh", sourced=True)
+    assert question["answerLanguage"] == "zh"
+
+
 def test_material_import_preserves_selected_questions_when_other_rows_are_invalid(tmp_path):
     async def run():
         def handler(request):

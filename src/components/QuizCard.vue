@@ -65,7 +65,14 @@ const blankCount = computed(() => {
 })
 const inlinePassage = computed(() => !visualOnly.value && passageBlankCount.value > 0 && passageBlankCount.value === blankCount.value)
 const multiple = computed(() => choice.value && /^[A-H]{2,}$/.test(props.question.answer))
-const essayLabel = computed(() => props.question.type === 'translation' ? '输入你的译文' : props.question.type === 'writing' ? '输入你的作文' : '输入你的答案')
+const writingLanguage = computed(() => props.question.type === 'writing' ? props.question.answerLanguage : undefined)
+const essayLabel = computed(() => {
+  if (props.question.type === 'translation') return '输入你的译文'
+  if (props.question.type !== 'writing') return '输入你的答案'
+  if (writingLanguage.value === 'en') return '用英文写作'
+  if (writingLanguage.value === 'zh') return '用中文写作'
+  return '输入你的作文'
+})
 
 function select(value: string) {
   if (multiple.value) {
@@ -214,7 +221,7 @@ function blankIndex(part: string): number {
 
       <label v-else class="essay-box">
         <span><PenLine :size="16" /> {{ essayLabel }}</span>
-        <textarea :value="selectedText" :rows="question.type === 'translation' ? 5 : 8" @input="setText" @keydown="onEssayKey" />
+        <textarea :value="selectedText" :lang="writingLanguage" :rows="question.type === 'translation' ? 5 : 8" @input="setText" @keydown="onEssayKey" />
       </label>
 
       <AnswerAssist v-if="assistEligible" ref="assist" :question="question" :value="value" @insert="insertSuggestion" />
