@@ -3,9 +3,10 @@ import { computed, ref } from 'vue'
 import { Check, ChevronDown, RotateCcw, Swords, Trash2, Undo2 } from 'lucide-vue-next'
 import { useReviewStore } from '../stores/review'
 import QuestionReferenceLink from '../components/QuestionReferenceLink.vue'
+import QuestionVisualImage from '../components/QuestionVisualImage.vue'
 import MathAnswerView from '../components/MathAnswerView.vue'
 import { MISTAKE_REASONS, RESOLVE_STREAK } from '../services/mistakes/mistakeBook'
-import { isChoiceQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
 import { isMathQuestionType } from '../services/questions/mathResponse'
 import type { MathQuestionType, MistakeEntry, MistakeReason, ParsedQuestion, QuestionType } from '../types'
 
@@ -59,6 +60,11 @@ const typeOptions = computed(() => [...typeCounts.value].map(([value, count]) =>
 
 function question(entry: MistakeEntry) {
   return questionById.value.get(entry.questionId)!
+}
+
+function assetUrl(entry: MistakeEntry) {
+  const visual = question(entry).visual
+  return visual ? store.assetUrls[visual.assetId] : undefined
 }
 
 function titleOf(id: string) {
@@ -184,7 +190,13 @@ function resetFilters() {
 
           <h3 class="mistake-card__stem">{{ question(entry).stem }}</h3>
 
-          <ul v-if="isChoiceQuestion(question(entry)) && question(entry).options.length" class="mistake-options">
+          <QuestionVisualImage
+            v-if="question(entry).visual && assetUrl(entry)"
+            :visual="question(entry).visual!"
+            :asset-url="assetUrl(entry)!"
+          />
+
+          <ul v-if="!isVisualOnlyQuestion(question(entry)) && isChoiceQuestion(question(entry)) && question(entry).options.length" class="mistake-options">
             <li v-for="option in question(entry).options" :key="option.label" :class="{ correct: optionState(entry, option.label).correct, picked: optionState(entry, option.label).picked && !optionState(entry, option.label).correct }">
               <span class="mistake-options__label">{{ option.label }}</span>{{ option.text }}
               <span v-if="optionState(entry, option.label).picked" class="mistake-options__tag">你的选择</span>
@@ -194,6 +206,7 @@ function resetFilters() {
             <div class="mistake-compare__mine">
               <p class="section-label">你上次的答案</p>
               <MathAnswerView v-if="isMathQuestionType(question(entry).type)" :type="question(entry).type as MathQuestionType" :value="entry.lastAnswer" />
+              <MathAnswerView v-else-if="isVisualOnlyQuestion(question(entry))" :value="entry.lastAnswer" />
               <pre v-else-if="question(entry).type === 'code'">{{ answerText(entry.lastAnswer, question(entry)) }}</pre>
               <p v-else>{{ answerText(entry.lastAnswer, question(entry)) }}</p>
             </div>

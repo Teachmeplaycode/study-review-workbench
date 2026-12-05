@@ -12,12 +12,12 @@ function openQuestion(type: 'translation' | 'writing' | 'reading', options: Quiz
     raw: '', confidence: 1, warnings: [], enabled: true }
 }
 
-function mountQuiz(question: QuizQuestion, value = '', enabled = true) {
+function mountQuiz(question: QuizQuestion, value: string | string[] = '', enabled = true, assetUrl?: string) {
   const pinia = createPinia()
   const store = useReviewStore(pinia)
   store.assist = { enabled, autoComplete: false }
   const wrapper = mount(QuizCard, {
-    props: { question, index: 0, total: 1, value },
+    props: { question, index: 0, total: 1, value, assetUrl },
     global: { plugins: [pinia] },
   })
   return { wrapper, store }
@@ -63,6 +63,37 @@ describe('open-language answer assistance', () => {
     await wrapper.get('textarea').trigger('keydown', { key: 'Tab' })
     expect(wrapper.emitted('answer')).toEqual([['q1', 'We can cooperate in this context']])
     expect(store.hintUsage.q1).toBe(1)
+    wrapper.unmount()
+  })
+})
+
+it('renders each marked blank with its own position even without a reference answer', async () => {
+  const { wrapper } = mountQuiz({
+    ...openQuestion('reading'),
+    type: 'blank', sourceType: 'blank', stem: 'First ____, then ____.', answer: '',
+  }, '', false)
+  expect(wrapper.findAll('.blank-list input')).toHaveLength(2)
+  await wrapper.get('input[placeholder="第 2 空"]').setValue('check')
+  expect(wrapper.emitted('answer')).toEqual([['q1', ['', 'check']]])
+  wrapper.unmount()
+})
+
+describe('image question answers', () => {
+  const question: QuizQuestion = {
+    ...openQuestion('reading'),
+    type: 'short', sourceType: 'short', passage: '', answer: '',
+    visual: {
+      source: 'manual', assetId: 'asset_1', pageNumber: 1, pageWidth: 100, pageHeight: 100,
+      box: { x: 0, y: 0, width: 1, height: 1 }, lineIds: [], confidence: 1,
+    },
+  }
+
+  it('keeps the question screenshot and records a typed answer in the photo-capable response', async () => {
+    const { wrapper } = mountQuiz(question, '', false, 'blob:problem')
+    expect(wrapper.get('img[alt="题目截图"]').attributes('src')).toBe('blob:problem')
+    expect(wrapper.get('input[type="file"]').attributes('aria-label')).toBe('选择作答图片')
+    await wrapper.get('textarea').setValue('先求导，再判断极值。')
+    expect(wrapper.emitted('answer')).toEqual([['q1', ['', '先求导，再判断极值。', '']]])
     wrapper.unmount()
   })
 })

@@ -47,8 +47,8 @@ type ModelRole = {
 
 const modelRoles: ModelRole[] = [
   { source: 'generator', localModel: 'ollamaModel', label: '资料整理与出题', description: '提炼知识点、整理题库和生成练习' },
-  { source: 'codeReviewer', localModel: 'codeReviewModel', apiModel: 'reviewApiModel', label: 'AI 判题', description: '评判编程、简答、翻译、写作和开放阅读' },
-  { source: 'visionReviewer', localModel: 'visionReviewModel', apiModel: 'visionReviewApiModel', label: '视觉判题', description: '评判计算题、作图题和证明题，支持手写照片与画板作答' },
+  { source: 'codeReviewer', localModel: 'codeReviewModel', apiModel: 'reviewApiModel', label: 'AI 判题', description: '评判和点评文本题及编程题，包括填空、词汇、选择和判断' },
+  { source: 'visionReviewer', localModel: 'visionReviewModel', apiModel: 'visionReviewApiModel', label: '视觉判题', description: '评判计算题、作图题、证明题和图片题，支持手写照片与画板作答' },
   { source: 'assistProvider', localModel: 'assistModel', apiModel: 'assistApiModel', label: '作答提示与背诵比对', description: '提示作答思路、续写和检查背诵遗漏' },
   { source: 'completionProvider', localModel: 'completionModel', apiModel: 'completionApiModel', label: '编程补全', description: '在代码编辑器中提供补全建议' },
   { source: 'typeReviewProvider', localModel: 'typeReviewModel', apiModel: 'typeReviewApiModel', label: '题型复核', description: '导入题库时标记需要确认的题型' },

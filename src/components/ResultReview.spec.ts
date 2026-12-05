@@ -33,45 +33,69 @@ describe('ResultReview', () => {
     expect(wrapper.text()).toContain('答案已隐藏')
   })
 
-  it('renders visual questions as self assessment cards', async () => {
+  it('shows a pending visual grade and recovers the submitted photo and AI feedback', async () => {
+    const photo = 'data:image/jpeg;base64,abc'
+    const result: GradedQuestion = {
+      ...makeChoiceResult(),
+      question: {
+        ...makeChoiceResult().question,
+        type: 'short',
+        sourceType: 'short',
+        stem: '第 1 页框选题 1',
+        options: [],
+        answer: '',
+        visual: {
+          source: 'ocr', assetId: 'asset_1', pageNumber: 1, pageWidth: 100, pageHeight: 100,
+          box: { x: 0, y: 0, width: 1, height: 1 }, lineIds: [], confidence: 1,
+        },
+      },
+      userAnswer: ['', '先求导。', photo],
+      expectedAnswer: '',
+      status: 'review',
+      detail: '等待 AI 判题',
+    }
     const wrapper = mount(ResultReview, {
       props: {
-        result: {
-          ...makeChoiceResult(),
-          question: {
-            ...makeChoiceResult().question,
-            type: 'short',
-            sourceType: 'short',
-            stem: '第 1 页框选题 1',
-            options: [],
-            answer: '',
-            visual: {
-              source: 'ocr',
-              assetId: 'asset_1',
-              pageNumber: 1,
-              pageWidth: 100,
-              pageHeight: 100,
-              box: { x: 0, y: 0, width: 1, height: 1 },
-              lineIds: [],
-              confidence: 1,
-            },
-          },
-          expectedAnswer: '',
-          status: 'review',
-          detail: '请自评',
-        },
+        result,
         index: 0,
         showAnswer: true,
+        assessmentPending: true,
         assetUrl: 'blob:test',
       },
     })
 
-    expect(wrapper.text()).toContain('待自评')
-    expect(wrapper.text()).toContain('图片题暂不自动评分')
-    expect(wrapper.text()).not.toContain('你的答案')
+    expect(wrapper.text()).toContain('AI 判题中…')
+    expect(wrapper.find('.self-assess-panel').exists()).toBe(false)
+    expect(wrapper.get('img[alt="题目截图"]').attributes('src')).toBe('blob:test')
+    expect(wrapper.get('img[alt="提交的手写过程"]').attributes('src')).toBe(photo)
+    expect(wrapper.text()).toContain('先求导。')
 
-    await wrapper.get('button').trigger('click')
-    expect(wrapper.emitted('selfAssess')?.[0]).toEqual(['q1', 'correct'])
+    await wrapper.setProps({
+      assessmentPending: false,
+      result: {
+        ...result, score: 0.7, status: 'partial',
+        languageReview: {
+          score: 70, summary: '缺少判断极值的步骤。', referenceAnswer: '令导数为零，再检查导数符号。',
+          model: 'vision-model', issues: [],
+        },
+      },
+    })
+    expect(wrapper.text()).toContain('AI 评分 · 70 分')
+    expect(wrapper.text()).toContain('AI 参考答案')
+    expect(wrapper.text()).toContain('令导数为零，再检查导数符号。')
+    expect(wrapper.text()).toContain('缺少判断极值的步骤。')
+  })
+
+  it('labels a fixed-choice score as rule-based alongside AI feedback', () => {
+    const result = makeChoiceResult()
+    result.languageReview = {
+      score: 0, summary: '核对题干所问的局限。', referenceAnswer: 'A', model: 'text-model', issues: [],
+    }
+    const wrapper = mount(ResultReview, { props: { result, index: 0, showAnswer: true } })
+    expect(wrapper.text()).toContain('规则计分 · AI 点评 · 0 分')
+    expect(wrapper.text()).toContain('核对题干所问的局限。')
+    expect(wrapper.get('.result-option.expected').text()).toContain('B')
+    expect(wrapper.find('.language-review__alternate').exists()).toBe(false)
   })
 })
 

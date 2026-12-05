@@ -23,8 +23,9 @@ def client(monkeypatch):
 
 
 def test_translation_review_generates_reference_without_answer_key(client, monkeypatch):
-    async def chat(client, settings, system, parts, instruction, parse):
+    async def chat(client, settings, system, parts, instruction, parse, **options):
         assert settings["generator"] == "ollama"
+        assert options["local_review_schema"] == language_review.LOCAL_REVIEW_SCHEMA
         assert "原意准确" in system and "信息完整" in system and "目标语言表达" in system
         assert json.loads(parts[0]["text"]) == {
             "type": "translation", "stem": "英译中：After the flood, they rebuilt the library together.",
@@ -62,7 +63,7 @@ def test_translation_review_generates_reference_without_answer_key(client, monke
     ("reading", "After the flood, they rebuilt the library together.\nWhat happened?", "", "关键信息和依据"),
 ])
 def test_open_ended_reviews_keep_full_question_material(client, monkeypatch, kind, stem, passage, expected_rubric):
-    async def chat(client, settings, system, parts, instruction, parse):
+    async def chat(client, settings, system, parts, instruction, parse, **options):
         question = json.loads(parts[0]["text"])
         assert question["type"] == kind and question["stem"] == stem and question["passage"] == passage
         assert expected_rubric in system
@@ -75,8 +76,106 @@ def test_open_ended_reviews_keep_full_question_material(client, monkeypatch, kin
     assert response.status_code == 200 and response.json()["score"] == 92
 
 
+def test_fill_in_uses_explanation_when_key_is_missing_and_keeps_blank_positions(client, monkeypatch):
+    stem = 'Fill in the blank with a phrase that means “主要原因”: ____ is that people lack awareness.'
+
+    async def chat(client, settings, system, parts, instruction, parse, **options):
+        assert options["local_review_schema"] == language_review.LOCAL_REVIEW_SCHEMA
+        question = json.loads(parts[0]["text"])
+        assert question["reference"] == ""
+        assert question["rubric"] == 'The main reason 表示“主要原因”。'
+        assert question["submittedBlanks"] == ["Important factors", ""]
+        assert question["expectedBlanks"] == [[], ["for", "because of"]]
+        assert "第 n 项对应第 n 空" in system and "没有参考答案时" in system
+        return parse(json.dumps({
+            "score": 0, "summary": "第一空词义不符，第二空未作答。",
+            "referenceAnswer": "1. The main reason\n2. for",
+            "issues": [{"original": "Important factors", "suggestion": "The main reason", "reason": "词义及主谓一致不符。"}],
+        }))
+
+    monkeypatch.setattr(ai_import, "chat_json", chat)
+    response = client.post("/api/language/review", json={
+        "type": "blank", "stem": stem + "\nThis is ____ that reason.",
+        "submittedBlanks": ["Important factors", ""], "expectedBlanks": [[], ["for", "because of"]],
+        "rubric": 'The main reason 表示“主要原因”。',
+    })
+    assert response.status_code == 200
+    body = response.json()
+    assert body["score"] == 0 and body["referenceAnswer"].startswith("1. The main reason")
+    assert body["issues"][0]["original"] == "Important factors"
+
+
+@pytest.mark.parametrize("kind,expected_rubric,extra", [
+    ("choice", "核对单选或多选", {"options": [{"label": "A", "text": "选项 A"}, {"label": "B", "text": "选项 B"}]}),
+    ("true_false", "判断陈述", {}),
+    ("cloze", "复现原文", {"submittedBlanks": ["A"]}),
+    ("vocabulary", "同义词或等价短语", {}),
+    ("passage_cloze", "上下文连贯性", {"submittedBlanks": ["A"]}),
+    ("passage_cloze", "核对单选或多选", {"options": [{"label": "A", "text": "回答"}]}),
+    ("reading", "核对单选或多选", {"options": [{"label": "A", "text": "回答"}]}),
+    ("code", "已提供的测试结果", {"authoritativeScore": 50}),
+])
+def test_new_types_keep_question_material_in_the_model_request(client, monkeypatch, kind, expected_rubric, extra):
+    async def chat(client, settings, system, parts, instruction, parse, **options):
+        question = json.loads(parts[0]["text"])
+        assert expected_rubric in system
+        assert question["type"] == kind and question["answer"] == "A"
+        assert all(question[field] == value for field, value in extra.items())
+        return parse('{"score":50,"summary":"仅部分正确","referenceAnswer":"正确解答","issues":[]}')
+
+    monkeypatch.setattr(ai_import, "chat_json", chat)
+    response = client.post("/api/language/review", json={"type": kind, "stem": "原题", "answer": "A", **extra})
+    assert response.status_code == 200
+
+
+def test_authoritative_grade_triggers_retry_if_model_changes_score(monkeypatch):
+    async def settings():
+        return {"generator": "api", "provider": "deepseek", "model": "text-model", "apiKey": "mock-key",
+                "baseUrl": "https://api.example/v1"}, "text-model"
+
+    monkeypatch.setattr(language_review, "reviewer_settings", settings)
+    calls = []
+
+    def provider(request):
+        messages = json.loads(request.content)["messages"]
+        assert "score 必须等于该值" in messages[0]["content"]
+        question = json.loads(messages[1]["content"][0]["text"])
+        assert question["authoritativeScore"] == 0 and question["reference"] == "A"
+        assert question["options"] == [{"label": "A", "text": "60"}, {"label": "B", "text": "50"}]
+        calls.append(messages)
+        if len(calls) == 2:
+            assert "score 必须与已确定的分数一致，即 0" in json.dumps(messages[-1], ensure_ascii=False)
+        content = json.dumps({
+            "score": 100 if len(calls) == 1 else 0, "summary": "60 分钟是 1 小时。", "referenceAnswer": "A. 60",
+            "issues": [{"original": "B", "suggestion": "A", "reason": "1 小时等于 60 分钟。"}],
+        })
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    make_client = httpx.AsyncClient
+    transport = httpx.MockTransport(provider)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: make_client(transport=transport, **kwargs))
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={
+            "type": "choice", "stem": "一小时有多少分钟？", "answer": "B", "reference": "A", "authoritativeScore": 0,
+            "options": [{"label": "A", "text": "60"}, {"label": "B", "text": "50"}],
+        })
+    assert response.status_code == 200 and response.json()["score"] == 0
+    assert len(calls) == 2
+
+
+def test_empty_structured_work_is_not_sent_to_the_model(client, monkeypatch):
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("blank work should not contact the model")
+
+    monkeypatch.setattr(ai_import, "chat_json", unexpected)
+    response = client.post("/api/language/review", json={
+        "type": "blank", "stem": "Fill in ______.", "submittedBlanks": ["", "  "],
+    })
+    assert response.status_code == 422
+
+
 def test_missing_required_material_has_no_fabricated_score(client, monkeypatch):
-    async def chat(client, settings, system, parts, instruction, parse):
+    async def chat(client, settings, system, parts, instruction, parse, **options):
         return parse('{"cannotGrade":true}')
 
     monkeypatch.setattr(ai_import, "chat_json", chat)
@@ -91,7 +190,7 @@ def test_short_answer_uses_explicit_local_grader_without_a_cloud_key(tmp_path, m
     store.save({"codeReviewer": "ollama", "codeReviewModel": "test-local-grader", "apiKey": ""})
     monkeypatch.setattr(code_review, "default_store", lambda: store)
 
-    async def chat(client, settings, system, parts, instruction, parse):
+    async def chat(client, settings, system, parts, instruction, parse, **options):
         assert settings["generator"] == "ollama" and settings["ollamaModel"] == "test-local-grader"
         assert "得分点" in system and "接受意思一致的不同表述" in system
         assert json.loads(parts[0]["text"])["type"] == "short"
@@ -111,7 +210,7 @@ def test_grading_uses_cloud_model_override_and_reports_missing_keys(tmp_path, mo
     store.save({"reviewApiModel": "deepseek-v4-pro", "apiKey": ""})
     monkeypatch.setattr(code_review, "default_store", lambda: store)
 
-    async def chat(client, settings, system, parts, instruction, parse):
+    async def chat(client, settings, system, parts, instruction, parse, **options):
         assert settings["generator"] == "api" and settings["model"] == "deepseek-v4-pro"
         return parse('{"score":90,"summary":"核心意思正确","referenceAnswer":"They worked together.","issues":[]}')
 
@@ -153,6 +252,30 @@ def visual_provider(monkeypatch):
     return settings
 
 
+def test_non_math_question_with_original_crop_uses_vision(visual_provider, monkeypatch):
+    original = image_data_url("PNG")
+    visual_provider["visionReviewApiModel"] = "vision-model"
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("image-backed questions must select the vision model")
+
+    async def chat(client, settings, system, parts, instruction, parse, **options):
+        assert settings["model"] == "vision-model"
+        assert "直接看图" in system and "得分点" in system
+        assert parts[1] == {"type": "text", "text": "题干原图"}
+        assert parts[2] == {"type": "image_url", "image_url": {"url": original}}
+        assert json.loads(parts[0]["text"])["answer"] == "杭州"
+        return parse('{"score":100,"summary":"答案正确","referenceAnswer":"杭州","issues":[]}')
+
+    monkeypatch.setattr(language_review, "reviewer_settings", unexpected)
+    monkeypatch.setattr(ai_import, "chat_json", chat)
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={
+            "type": "short", "stem": "请见原题图片", "answer": "杭州", "problemImage": original,
+        })
+    assert response.status_code == 200 and response.json()["model"] == "vision-model"
+
+
 def test_calculation_sends_question_and_answer_photos_directly_to_cloud(visual_provider, monkeypatch):
     original = image_data_url("PNG")
     student = image_data_url("JPEG")
@@ -188,7 +311,7 @@ def test_calculation_sends_question_and_answer_photos_directly_to_cloud(visual_p
 def test_typed_proof_uses_vision_model_override_and_rubric(visual_provider, monkeypatch):
     visual_provider["visionReviewApiModel"] = "cloud-vision"
 
-    async def chat(client, settings, system, parts, instruction, parse):
+    async def chat(client, settings, system, parts, instruction, parse, **options):
         assert settings["generator"] == "api" and settings["model"] == "cloud-vision"
         assert "接受不同有效证法" in system and "推理链" in system
         text, = parts
@@ -205,7 +328,7 @@ def test_typed_proof_uses_vision_model_override_and_rubric(visual_provider, monk
 
 
 def test_unreadable_drawing_returns_error_without_a_score(visual_provider, monkeypatch):
-    async def chat(client, settings, system, parts, instruction, parse):
+    async def chat(client, settings, system, parts, instruction, parse, **options):
         assert "结构或几何关系" in system
         assert parts[-1]["type"] == "image_url"
         return parse('{"cannotGrade":true}')
@@ -236,7 +359,7 @@ def test_local_visual_grading_sends_ordered_original_images_without_cloud_key(vi
         assert "题干原图\n\n（随请求附图 1）" in message["content"]
         assert "学生作答图\n\n（随请求附图 2）" in message["content"]
         assert message["images"] == [problem.split(",", 1)[1], answer.split(",", 1)[1]]
-        assert body["format"] == language_review.LOCAL_VISION_SCHEMA and body["stream"] is False
+        assert body["format"] == language_review.LOCAL_REVIEW_SCHEMA and body["stream"] is False
         return httpx.Response(200, json={"message": {"content": '{"score":60,"summary":"结果有误","referenceAnswer":"参考步骤","issues":[]}'}})
 
     make_client = httpx.AsyncClient

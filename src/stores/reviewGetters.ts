@@ -1,11 +1,9 @@
 import type { GradedQuestion, KnowledgeMastery, KnowledgePoint, ParsedQuestion } from '../types'
 import { computeMastery, graphMetrics as computeGraphMetrics, recitationQueue as computeRecitationQueue, type GraphMetrics } from '../services/knowledge/mastery'
 import { summarizeScore } from '../services/grading/grader'
-import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { isPracticeQuestion } from '../services/questions/questionTypes'
 import { countReviewQueue, filterQuestionPool } from '../services/quiz/session'
-import { hasAnswer } from './reviewHelpers'
-import { hasMathAnswer, isMathQuestionType } from '../services/questions/mathResponse'
+import { hasQuestionAnswer } from './reviewHelpers'
 import type { ReviewState } from './reviewState'
 
 export function enabledQuestions(state: ReviewState): ParsedQuestion[] {
@@ -26,9 +24,7 @@ export function availableQuizQuestions(state: ReviewState): ParsedQuestion[] {
 }
 
 export function answeredCount(state: ReviewState): number {
-  return state.quizQuestions.filter((question) => isMathQuestionType(question.type)
-    ? hasMathAnswer(question.type, state.answers[question.id])
-    : isVisualOnlyQuestion(question) || hasAnswer(state.answers[question.id])).length
+  return state.quizQuestions.filter((question) => hasQuestionAnswer(question, state.answers[question.id])).length
 }
 
 export function score(state: ReviewState): number {

@@ -59,8 +59,9 @@ const blankCount = computed(() => {
     return Math.max(1, passageBlankCount.value, languageAnswerGroups(props.question).length)
   }
   if (props.question.type === 'cloze') return props.question.cloze?.blanks.length ?? 0
-  if (props.question.blankAnswers?.length) return props.question.blankAnswers.length
-  return Math.max(1, splitExpectedAnswer(props.question.answer).length)
+  const stemSlots = props.question.stem.match(/_{2,}/g)?.length ?? 0
+  const keySlots = props.question.blankAnswers?.length || splitExpectedAnswer(props.question.answer).length
+  return Math.max(1, stemSlots, keySlots)
 })
 const inlinePassage = computed(() => !visualOnly.value && passageBlankCount.value > 0 && passageBlankCount.value === blankCount.value)
 const multiple = computed(() => choice.value && /^[A-H]{2,}$/.test(props.question.answer))
@@ -136,9 +137,16 @@ function blankIndex(part: string): number {
       :asset-url="assetUrl"
     />
 
-    <p v-if="visualOnly" class="visual-answer-note">
-      按截图内容自行作答，提交后在复盘页自评。
-    </p>
+    <p v-if="visualOnly && !assetUrl" class="error-line" role="status">题目截图暂未加载。</p>
+
+    <MathAnswerFields
+      v-if="mathType || visualOnly"
+      :type="mathType ?? undefined"
+      :model-value="value"
+      :disabled="store.submitting"
+      @update:model-value="emit('answer', question.id, $event)"
+      @busy="emit('busy', $event)"
+    />
 
     <template v-else>
       <p v-if="multiple" class="setup-hint">本题为多选题，请选择所有符合的选项。</p>
@@ -203,15 +211,6 @@ function blankIndex(part: string): number {
           />
         </div>
       </template>
-
-      <MathAnswerFields
-        v-else-if="mathType"
-        :type="mathType"
-        :model-value="value"
-        :disabled="store.submitting"
-        @update:model-value="emit('answer', question.id, $event)"
-        @busy="emit('busy', $event)"
-      />
 
       <label v-else class="essay-box">
         <span><PenLine :size="16" /> {{ essayLabel }}</span>

@@ -29,8 +29,8 @@ export function gradeQuestion(question: QuizQuestion, userAnswer: string | strin
 
   if (isReadingWritingQuestionType(question.type)) {
     if (!isChoiceQuestion(question)) return gradeLanguageQuestion(question, userAnswer)
-    if (hasLanguageChoiceKey(question)) return gradeExact(question, userAnswer)
-    return { question, userAnswer, expectedAnswer: question.answer, score: 0, status: 'review', detail: '缺少有效的选项答案，请复核' }
+    if (hasChoiceKey(question)) return gradeExact(question, userAnswer)
+    return { question, userAnswer, expectedAnswer: '', score: 0, status: 'review', detail: '缺少有效选项答案，等待 AI 判题' }
   }
 
   if (question.type === 'code') {
@@ -48,17 +48,18 @@ export function gradeQuestion(question: QuizQuestion, userAnswer: string | strin
     return { question, userAnswer, expectedAnswer: question.answer, score: 0, status: 'review', detail: '对照参考代码和运行结果自评' }
   }
 
+  if (question.type === 'choice' || question.type === 'true_false') {
+    if (hasExactKey(question)) return gradeExact(question, userAnswer)
+    return { question, userAnswer, expectedAnswer: '', score: 0, status: 'review', detail: '缺少有效标准答案，等待 AI 判题' }
+  }
+
+  if ((question.type === 'blank' || question.type === 'cloze') && hasBlankKey(question)) {
+    return gradeBlank(question, userAnswer)
+  }
+
   if (!question.answer.trim()) {
     return { question, userAnswer, expectedAnswer: question.answer, score: 0, status: 'review',
-      detail: '缺少标准答案，请自行复核' }
-  }
-
-  if (question.type === 'choice' || question.type === 'true_false') {
-    return gradeExact(question, userAnswer)
-  }
-
-  if (question.type === 'blank' || question.type === 'cloze') {
-    return gradeBlank(question, userAnswer)
+      detail: '缺少标准答案，等待 AI 判题' }
   }
 
   return gradeShort(question, userAnswer)
@@ -71,9 +72,13 @@ export function summarizeScore(results: GradedQuestion[]): number {
   return Math.round(score * 100)
 }
 
-export function applyLanguageReview(result: GradedQuestion, review: LanguageReview) {
+export function applyLanguageReview(result: GradedQuestion, review: LanguageReview, keepScore = usesRuleBasedScore(result)) {
   result.languageReview = review
   result.expectedAnswer = result.expectedAnswer.trim() || review.referenceAnswer
+  if (keepScore) {
+    result.aiFeedbackOnly = true
+    return
+  }
   result.score = review.score / 100
   result.status = review.score >= 85 ? 'correct' : review.score >= 45 ? 'partial' : 'wrong'
   result.detail = `AI 判题 · ${review.summary}`
@@ -81,12 +86,34 @@ export function applyLanguageReview(result: GradedQuestion, review: LanguageRevi
 
 export function isScoreIncluded(result: GradedQuestion): boolean {
   const { question, codeResult } = result
-  if (isVisualOnlyQuestion(question)) return false
   if (result.languageReview) return true
+  if (isVisualOnlyQuestion(question)) return false
   if (isMathQuestionType(question.type)) return false
   if (question.type === 'code') return Boolean(codeResult?.total || result.codeReview)
-  if (isReadingWritingQuestionType(question.type)) return isChoiceQuestion(question) ? hasLanguageChoiceKey(question) : isLanguageObjective(question)
+  if (isChoiceQuestion(question) || question.type === 'true_false') return hasExactKey(question)
+  if (question.type === 'blank' || question.type === 'cloze') return hasBlankKey(question)
+  if (isReadingWritingQuestionType(question.type)) return isLanguageObjective(question)
   return Boolean(question.answer.trim())
+}
+
+export function ruleBasedScore(result: GradedQuestion): number | undefined {
+  const { question, userAnswer, codeResult } = result
+  if (isVisualOnlyQuestion(question)) return
+  if (codeResult?.total) return codeResult.passed / codeResult.total
+  if (hasExactKey(question)) return gradeExact(question, userAnswer).score
+  if ((question.type === 'blank' || question.type === 'cloze') && hasBlankKey(question)
+    && gradeBlank(question, userAnswer).score === 1) return 1
+  if (!isChoiceQuestion(question) && isLanguageObjective(question) && gradeLanguageQuestion(question, userAnswer).score === 1) return 1
+}
+
+export function usesRuleBasedScore(result: GradedQuestion): boolean {
+  return result.aiFeedbackOnly === true || ruleBasedScore(result) !== undefined
+}
+
+const MANUAL_ASSESSMENTS = new Set(['已标记为掌握', '已标记为未掌握', '已自评为掌握', '已自评为未掌握', '保留为待复习'])
+
+export function isManualAssessment(result: GradedQuestion): boolean {
+  return MANUAL_ASSESSMENTS.has(result.detail)
 }
 
 export function canSelfAssessResult(result: GradedQuestion): boolean {
@@ -97,10 +124,24 @@ export function canSelfAssessResult(result: GradedQuestion): boolean {
   return !codeResult && (isVisualOnlyQuestion(question) || question.type === 'code' || question.type === 'short' || !question.answer.trim())
 }
 
-function hasLanguageChoiceKey(question: QuizQuestion): boolean {
+function hasChoiceKey(question: QuizQuestion): boolean {
   const labels = new Set(question.options.map((option) => option.label.trim().toUpperCase()))
   const answer = normalizeAnswer(question.answer)
-  return labels.size >= 2 && /^[A-H]+$/i.test(answer) && [...answer].every((label) => labels.has(label.toUpperCase()))
+  return /^[A-H]+$/i.test(answer) && [...answer].every((label) => labels.has(label.toUpperCase()))
+}
+
+function normalizeJudgment(answer: string): string {
+  return normalizeAnswer(answer).replace(/^(true|正确|对|t)$/, '√').replace(/^(false|错误|错|f|x)$/, '×')
+}
+
+function hasExactKey(question: QuizQuestion): boolean {
+  return (isChoiceQuestion(question) && hasChoiceKey(question))
+    || (question.type === 'true_false' && ['√', '×'].includes(normalizeJudgment(question.answer)))
+}
+
+function hasBlankKey(question: QuizQuestion): boolean {
+  if (question.type === 'cloze' && question.cloze) return question.cloze.blanks.length > 0
+  return Boolean(question.blankAnswers?.some((group) => group.some((answer) => answer.trim())) || question.answer.trim())
 }
 
 function gradeVisual(question: QuizQuestion, userAnswer: string | string[]): GradedQuestion {
@@ -110,14 +151,14 @@ function gradeVisual(question: QuizQuestion, userAnswer: string | string[]): Gra
     expectedAnswer: '',
     score: 0,
     status: 'review',
-    detail: '图片题暂不自动评分，请在复盘页自评。',
+    detail: '等待视觉模型判题',
   }
 }
 
 function gradeExact(question: QuizQuestion, userAnswer: string | string[]): GradedQuestion {
   const normalize = (value: string) => isChoiceQuestion(question)
     ? Array.from(new Set(normalizeAnswer(value))).sort().join('')
-    : normalizeAnswer(value).replace(/^(true|正确|对|t)$/, '√').replace(/^(false|错误|错|f|x)$/, '×')
+    : normalizeJudgment(value)
   const actual = normalize(answerToText(userAnswer))
   const expected = normalize(question.answer)
   const score = actual && actual === expected ? 1 : 0

@@ -1,20 +1,19 @@
-import type { GradedQuestion, LanguageReview, MathQuestionType, QuestionVisual } from '../../types'
+import type { GradedQuestion, LanguageReview, QuestionVisual } from '../../types'
+import { ruleBasedScore, isManualAssessment } from '../grading/grader'
+import { languageAnswerGroups } from '../grading/language'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../questions/visualQuestion'
 import { hasMathAnswer, isMathImage, isMathQuestionType, mathResponse } from '../questions/mathResponse'
 import { judgeRequest } from './codeReview'
 
-type ReviewType = 'translation' | 'writing' | 'reading' | 'short' | MathQuestionType
-
-function reviewType(result: GradedQuestion): ReviewType | undefined {
+function hasReviewableAnswer(result: GradedQuestion): boolean {
   const { question, userAnswer } = result
-  const { type } = question
-  if (isMathQuestionType(type)) return hasMathAnswer(type, userAnswer) ? type : undefined
-  if (isVisualOnlyQuestion(question) || isChoiceQuestion(question) || typeof userAnswer !== 'string' || !userAnswer.trim()) return
-  if (type === 'translation' || type === 'writing' || type === 'reading' || type === 'short') return type
+  if (isMathQuestionType(question.type)) return hasMathAnswer(question.type, userAnswer)
+  if (isVisualOnlyQuestion(question)) return hasMathAnswer('proof', userAnswer)
+  return Array.isArray(userAnswer) ? userAnswer.some((item) => item.trim()) : Boolean(userAnswer.trim())
 }
 
 export function needsLanguageReview(result: GradedQuestion): boolean {
-  return !result.languageReview && Boolean(reviewType(result))
+  return !result.languageReview && !result.codeReview && !isManualAssessment(result) && hasReviewableAnswer(result)
 }
 
 async function questionImage(visual: QuestionVisual, assetUrl?: string): Promise<string> {
@@ -42,34 +41,47 @@ async function questionImage(visual: QuestionVisual, assetUrl?: string): Promise
   return canvas.toDataURL('image/jpeg', 0.9)
 }
 
-export async function requestLanguageReview(result: GradedQuestion, assetUrl?: string): Promise<LanguageReview> {
+export async function requestLanguageReview(result: GradedQuestion, assetUrl?: string, savedScore?: number): Promise<LanguageReview> {
   const { question, userAnswer } = result
-  const type = reviewType(result)
-  if (!type) throw new Error('本题没有可判的作答')
-  let answer = userAnswer
+  if (!hasReviewableAnswer(result)) throw new Error('本题没有可判的作答')
+  const visualOnly = isVisualOnlyQuestion(question)
+  const type = visualOnly ? 'short' : question.type
+  const isChoice = isChoiceQuestion(question) && !visualOnly
+  const isGap = !isChoice && ['blank', 'cloze', 'passage_cloze', 'vocabulary'].includes(type)
+  const submittedBlanks = isGap ? (Array.isArray(userAnswer) ? userAnswer : [userAnswer]) : undefined
+  const expectedBlanks = isGap ? question.cloze?.blanks.map((blank) => [blank.answer])
+    ?? question.blankAnswers ?? languageAnswerGroups(question) : undefined
+  let answer = Array.isArray(userAnswer) ? userAnswer.join(isChoice ? ', ' : '\n') : userAnswer
   let image: string | undefined
   let problemImage: string | undefined
-  let rubric: string | undefined
-  if (isMathQuestionType(type)) {
+  if (isMathQuestionType(type) || visualOnly) {
     const [finalResult, working, attachment] = mathResponse(userAnswer)
     answer = [finalResult.trim() && `结果：${finalResult.trim()}`, working.trim()].filter(Boolean).join('\n')
     image = isMathImage(attachment) ? attachment : undefined
-    if (question.visual && question.visual.source !== 'synthetic_text') {
-      problemImage = await questionImage(question.visual, assetUrl)
-    }
-    rubric = question.explanation?.slice(0, 8000)
   }
+  if (question.visual && question.visual.source !== 'synthetic_text') {
+    problemImage = await questionImage(question.visual, assetUrl)
+  }
+  const fixedScore = ruleBasedScore(result) ?? savedScore
+  const codeEvidence = result.codeResult?.total
+    ? `代码运行结果：${result.codeResult.verdict}，通过 ${result.codeResult.passed}/${result.codeResult.total} 个用例。` : ''
+  const rubric = [question.explanation, codeEvidence].filter(Boolean).join('\n').slice(0, 8000)
+  const stem = question.cloze ? `${question.stem}\n${question.cloze.text.replace(/\[\[blank:\d+\]\]/g, '____')}` : question.stem
   return judgeRequest('/api/language/review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       type,
-      stem: question.stem,
-      passage: question.passage,
-      answer,
+      stem: stem.slice(0, 8000),
+      passage: question.passage?.slice(0, 12000),
+      answer: answer.slice(0, 12000),
       image,
       problemImage,
-      rubric,
+      rubric: rubric || undefined,
+      options: isChoice ? question.options : undefined,
+      submittedBlanks,
+      expectedBlanks: expectedBlanks?.length ? expectedBlanks : undefined,
+      authoritativeScore: fixedScore !== undefined ? Math.round(fixedScore * 100) : undefined,
       reference: question.answer.trim().slice(0, 8000),
     }),
   })

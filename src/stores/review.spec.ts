@@ -1,16 +1,16 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Attempt, OcrPage, StudySet } from '../types'
+import { QUESTION_TYPES, type Attempt, type OcrPage, type StudySet } from '../types'
 import { listAttempts, recordReviewStats, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
 import { judgeRequest, requestCodeReview } from '../services/judge/codeReview'
-import { requestLanguageReview } from '../services/judge/languageReview'
+import { needsLanguageReview, requestLanguageReview } from '../services/judge/languageReview'
 import { gradeQuestion } from '../services/grading/grader'
 
 vi.mock('../services/judge/languageReview', async (importOriginal) => ({
   ...await importOriginal<typeof import('../services/judge/languageReview')>(),
-  requestLanguageReview: vi.fn(),
+  requestLanguageReview: vi.fn().mockRejectedValue(new Error('模型未配置')),
 }))
 
 vi.mock('../services/judge/codeReview', () => ({
@@ -385,9 +385,12 @@ describe('review store language grading', () => {
     store.recordHint('translation')
     await store.submitQuiz()
 
-    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
+    expect(requestLanguageReview).toHaveBeenCalledTimes(2)
     expect(store.results.find((item) => item.question.id === 'translation')).toMatchObject({
       languageReview: review, expectedAnswer: review.referenceAnswer, status: 'partial', score: 0.595, hintsUsed: 1,
+    })
+    expect(store.results.find((item) => item.question.id === 'q_1')).toMatchObject({
+      languageReview: review, expectedAnswer: 'A', status: 'correct', score: 1, aiFeedbackOnly: true,
     })
     expect(store.score).toBe(80)
     expect(store.slideIndex).toBe(4)
@@ -395,7 +398,7 @@ describe('review store language grading', () => {
     expect(recordReviewStats).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps a pending result for provider failure and skips blank and objective answers', async () => {
+  it('keeps a pending result for provider failure and skips unanswered questions', async () => {
     const store = useReviewStore()
     const set = makeStudySet()
     const base = set.questions[0]
@@ -403,19 +406,32 @@ describe('review store language grading', () => {
       { ...base, id: 'translation', type: 'translation', stem: '译成英语：图书馆已经开放。', answer: '', options: [] },
       { ...base, id: 'writing', type: 'writing', stem: 'Describe a useful habit.', answer: '', options: [] },
     )
-    vi.mocked(requestLanguageReview).mockRejectedValueOnce(new Error('模型未启动'))
+    vi.mocked(requestLanguageReview).mockImplementation(async (result) => {
+      if (result.question.type === 'translation') throw new Error('模型未启动')
+      return review
+    })
     store.currentSet = set
     store.startQuiz()
     store.setAnswer('q_1', 'A')
     store.setAnswer('translation', 'The library is open.')
     await store.submitQuiz()
 
-    expect(requestLanguageReview).toHaveBeenCalledTimes(1)
+    expect(requestLanguageReview).toHaveBeenCalledTimes(2)
     expect(store.results.find((item) => item.question.id === 'translation')).toMatchObject({
       status: 'review', detail: 'AI 判题未完成：模型未启动',
     })
     expect(store.score).toBe(100)
     expect(saveAttempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('can review submitted responses from every declared question type', () => {
+    const base = makeStudySet().questions[0]
+    for (const type of QUESTION_TYPES) {
+      const question = { ...base, type, sourceType: type }
+      const answer = type === 'drawing' ? ['', '', 'data:image/png;base64,ZHJhdw=='] : 'submitted'
+      expect(needsLanguageReview(gradeQuestion(question, answer)), type).toBe(true)
+      expect(needsLanguageReview(gradeQuestion(question, ['', '', ''])), type).toBe(false)
+    }
   })
 
   it('submits math photos, drawings and typed proofs through the grading route before saving', async () => {
@@ -462,16 +478,22 @@ describe('review store language grading', () => {
     }))
   })
 
-  it('reopens and grades the previously submitted round with the same attempt id', async () => {
+  it('reopens and grades a previously submitted fill-in using the stored explanation and original attempt id', async () => {
     const store = useReviewStore()
     const set = makeStudySet()
-    const question = { ...set.questions[0], type: 'translation' as const, sourceType: 'translation' as const,
-      stem: '他们一起重建了图书馆。', answer: '', options: [] }
+    const question = { ...set.questions[0], type: 'blank' as const, sourceType: 'blank' as const,
+      stem: 'Fill in a phrase meaning “主要原因”: ____ is that people lack awareness.',
+      explanation: 'The main reason 表示“主要原因”。', answer: '', options: [] }
+    const existing = gradeQuestion(question, ['Important factors'])
     const attempt: Attempt = {
       id: 'old-attempt', studySetId: set.id, createdAt: 123, score: 0,
-      answers: [{ questionId: question.id, value: 'They rebuilt the library.' }],
-      results: [gradeQuestion(question, 'They rebuilt the library.')],
+      answers: [{ questionId: question.id, value: ['Important factors'] }],
+      results: [existing],
     }
+    const actual = await vi.importActual<typeof import('../services/judge/languageReview')>('../services/judge/languageReview')
+    vi.mocked(requestLanguageReview).mockImplementation(actual.requestLanguageReview)
+    const blankReview = { ...review, score: 0, summary: '词义与单复数均不符。', referenceAnswer: 'The main reason', issues: [] }
+    vi.mocked(judgeRequest).mockResolvedValue(blankReview)
     vi.mocked(listAttempts).mockResolvedValueOnce([attempt])
     vi.mocked(reviseAttemptLanguageReviews).mockImplementationOnce(async (updated) => {
       vi.mocked(listAttempts).mockResolvedValueOnce([updated])
@@ -481,10 +503,38 @@ describe('review store language grading', () => {
 
     expect(store.attemptId).toBe(attempt.id)
     expect(store.slideIndex).toBe(4)
-    expect(store.results[0].languageReview).toEqual(review)
+    const [, request] = vi.mocked(judgeRequest).mock.calls[0]
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      type: 'blank', submittedBlanks: ['Important factors'], answer: 'Important factors',
+      rubric: 'The main reason 表示“主要原因”。', reference: '',
+    })
+    expect(store.results[0]).toMatchObject({ languageReview: blankReview, expectedAnswer: 'The main reason', status: 'wrong' })
     expect(reviseAttemptLanguageReviews).toHaveBeenCalledTimes(1)
     expect(saveAttempt).not.toHaveBeenCalled()
     expect(recordReviewStats).not.toHaveBeenCalled()
+    await store.openReview()
+    expect(judgeRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a failed grade on the current submitted attempt without saving another round', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    set.questions = [{ ...set.questions[0], id: 'fill', type: 'blank', stem: 'Fill in ____ to mean “主要原因”.', options: [], answer: '' }]
+    vi.mocked(requestLanguageReview).mockRejectedValueOnce(new Error('模型未启动'))
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('fill', ['Important factors'])
+    await store.submitQuiz()
+    const attemptId = store.attemptId
+    expect(store.results[0].detail).toContain('模型未启动')
+    vi.mocked(reviseAttemptLanguageReviews).mockImplementationOnce(async (updated) => {
+      vi.mocked(listAttempts).mockResolvedValueOnce([updated])
+    })
+    await store.openReview()
+    expect(store.attemptId).toBe(attemptId)
+    expect(store.results[0].languageReview).toEqual(review)
+    expect(saveAttempt).toHaveBeenCalledTimes(1)
+    expect(reviseAttemptLanguageReviews).toHaveBeenCalledTimes(1)
   })
 })
 

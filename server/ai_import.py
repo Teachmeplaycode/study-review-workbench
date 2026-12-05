@@ -452,7 +452,7 @@ class AiImportService:
         return await chat_json(client, settings, system, parts, instruction, parse)
 
 
-async def chat_json(client, settings, system, parts, instruction, parse, *, local_vision_schema=None):
+async def chat_json(client, settings, system, parts, instruction, parse, *, local_review_schema=None):
     """One JSON request with a single self-repair retry, against the cloud API or local Ollama."""
     local = settings["generator"] == "ollama"
     if local:
@@ -460,7 +460,7 @@ async def chat_json(client, settings, system, parts, instruction, parse, *, loca
         for part in parts:
             if part.get("type") == "text":
                 text.append(part["text"])
-            elif local_vision_schema and part.get("type") == "image_url":
+            elif local_review_schema and part.get("type") == "image_url":
                 images.append(part["image_url"]["url"].split(",", 1)[1])
                 text.append(f"（随请求附图 {len(images)}）")
             else:
@@ -475,8 +475,8 @@ async def chat_json(client, settings, system, parts, instruction, parse, *, loca
         if local:
             response = await client.post(settings["ollamaUrl"] + "/api/chat", json={
                 "model": settings["ollamaModel"], "messages": messages, "stream": False, "think": False,
-                "format": local_vision_schema or "json", "keep_alive": "5m",
-                "options": {"num_ctx": 16384, "num_predict": 1500 if local_vision_schema else 8192, "temperature": 0.2},
+                "format": local_review_schema or "json", "keep_alive": "5m",
+                "options": {"num_ctx": 16384, "num_predict": 1500 if local_review_schema else 8192, "temperature": 0.2},
             })
             if response.status_code == 404:
                 raise ValueError(f"本地模型 {settings['ollamaModel']} 未安装，请运行 ollama pull {settings['ollamaModel']}")

@@ -222,6 +222,7 @@ export type GradedQuestion = {
   codeLanguage?: CodeLanguage
   codeReview?: CodeReview
   languageReview?: LanguageReview
+  aiFeedbackOnly?: boolean
   hintsUsed?: number
 }
 

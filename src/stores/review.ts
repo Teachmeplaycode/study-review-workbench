@@ -42,7 +42,7 @@ import {
   saveMistakes,
   saveSnapshot,
 } from '../services/db/indexedDb'
-import { applyLanguageReview, canSelfAssessResult, gradeQuestion, gradeQuiz, summarizeScore } from '../services/grading/grader'
+import { applyLanguageReview, canSelfAssessResult, gradeQuestion, gradeQuiz, isScoreIncluded, summarizeScore, usesRuleBasedScore } from '../services/grading/grader'
 import { PRACTICE_QUESTION_TYPES } from '../types'
 import { defaultCodeLanguage, runCode } from '../services/judge/codeJudge'
 import { rescanPageWithBrowserOcr } from '../services/importers/browserOcr'
@@ -992,24 +992,26 @@ export const useReviewStore = defineStore('review', {
     },
 
     async reviewLanguageAnswers(results: GradedQuestion[], isCurrent: () => boolean, historical = false) {
-      const candidates = results.filter((result) => needsLanguageReview(result)
-        && (!historical || (result.status === 'review' && result.detail !== '保留为待复习')))
+      const candidates = results.filter(needsLanguageReview)
       if (!candidates.length) return
       this.answerReviewProgress = { completed: 0, total: candidates.length }
       try {
         for (let start = 0; start < candidates.length; start += 2) {
           if (!isCurrent()) return
           const batch = candidates.slice(start, start + 2)
-          const reviews = await Promise.allSettled(batch.map((result) => {
+          const keepScore = batch.map((result) => usesRuleBasedScore(result)
+            || (historical && result.status !== 'review' && isScoreIncluded(result)))
+          const reviews = await Promise.allSettled(batch.map((result, index) => {
             const visual = result.question.visual
-            return requestLanguageReview(result, visual ? this.assetUrls[visual.assetId] : undefined)
+            const savedScore = historical && keepScore[index] ? result.score / hintPenalty(result.hintsUsed ?? 0) : undefined
+            return requestLanguageReview(result, visual ? this.assetUrls[visual.assetId] : undefined, savedScore)
           }))
           if (!isCurrent()) return
           reviews.forEach((review, index) => {
             const result = batch[index]
             if (review.status === 'fulfilled') {
-              applyLanguageReview(result, review.value)
-              if (historical && result.hintsUsed) {
+              applyLanguageReview(result, review.value, keepScore[index])
+              if (historical && !keepScore[index] && result.hintsUsed) {
                 result.score *= hintPenalty(result.hintsUsed)
                 result.detail += ` · 使用 ${result.hintsUsed} 次提示`
               }
@@ -1027,19 +1029,18 @@ export const useReviewStore = defineStore('review', {
 
     async openReview() {
       if (!this.currentSet || this.submitting) return
-      if (this.results.length) {
-        this.goTo(4)
-        return
-      }
+      if (this.results.length) this.goTo(4)
       const attempt = this.latestAttempt
-      if (!attempt || attempt.studySetId !== this.currentSet.id || this.quizQuestions.length) return
-      const results = attempt.results.map((result) => ({ ...result }))
+      const showingAttempt = Boolean(this.results.length && this.attemptId === attempt?.id)
+      if (!attempt || attempt.studySetId !== this.currentSet.id || (this.quizQuestions.length && !showingAttempt)) return
+      const results = (showingAttempt ? this.results : attempt.results).map((result) => ({ ...result }))
       this.attemptId = attempt.id
       this.results = results
       this.resultFilter = 'all'
       this.showStandardAnswers = true
       this.unlockTo(4)
       this.error = ''
+      if (!results.some(needsLanguageReview)) return
       this.submitting = true
       const isCurrent = () => this.attemptId === attempt.id && this.currentSet?.id === attempt.studySetId
       try {

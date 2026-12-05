@@ -1,4 +1,6 @@
-import type { OcrBox, OcrPage, QuestionOption, StudySet } from '../types'
+import type { OcrBox, OcrPage, ParsedQuestion, QuestionOption, StudySet } from '../types'
+import { hasMathAnswer, isMathImage, isMathQuestionType, mathResponse } from '../services/questions/mathResponse'
+import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 
 export function clampBox(box: OcrBox): OcrBox {
   const x = clamp(box.x)
@@ -28,6 +30,15 @@ export function mergeOcrPages(existingPages: OcrPage[], incomingPages: OcrPage[]
 export function hasAnswer(value: string | string[] | undefined): boolean {
   if (Array.isArray(value)) return value.length > 0 && value.every((item) => item.trim().length > 0)
   return Boolean(value?.trim())
+}
+
+export function hasQuestionAnswer(question: Pick<ParsedQuestion, 'type' | 'visual'>, value: string | string[] | undefined): boolean {
+  if (isMathQuestionType(question.type)) return hasMathAnswer(question.type, value)
+  if (isVisualOnlyQuestion(question)) {
+    const [result, working, image] = mathResponse(value)
+    return Boolean(result.trim() || working.trim() || isMathImage(image))
+  }
+  return hasAnswer(value)
 }
 
 export function createId(prefix: string): string {

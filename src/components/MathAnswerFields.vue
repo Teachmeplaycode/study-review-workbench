@@ -7,7 +7,7 @@ import { isMathImage, mathResponse } from '../services/questions/mathResponse'
 import DrawingPad from './DrawingPad.vue'
 
 const props = defineProps<{
-  type: MathQuestionType
+  type?: MathQuestionType
   modelValue?: string | string[]
   disabled?: boolean
 }>()
@@ -29,7 +29,7 @@ const image = computed(() => isMathImage(response.value[2]) ? response.value[2] 
 const boardImage = computed(() => isDrawing.value && image.value.startsWith('data:image/png;base64,') ? image.value : '')
 const photo = computed(() => boardImage.value ? '' : image.value)
 const mediaLocked = computed(() => props.disabled || uploading.value || padBusy.value)
-const notesLabel = computed(() => props.type === 'calculation' ? '计算过程' : props.type === 'proof' ? '证明过程' : '作图说明')
+const notesLabel = computed(() => props.type === 'calculation' ? '计算过程' : props.type === 'proof' ? '证明过程' : '输入你的答案')
 const uploadLabel = computed(() => {
   if (photo.value) return '更换图片'
   if (boardImage.value) return '用图片替换画图'

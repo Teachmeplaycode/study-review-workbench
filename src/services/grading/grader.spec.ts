@@ -23,8 +23,10 @@ describe('gradeQuestion', () => {
   })
 
   it('grades multiple choices independent of selection order', () => {
-    expect(gradeQuestion({ ...baseQuestion, type: 'choice', answer: 'AC' }, ['C', 'A']).status).toBe('correct')
-    expect(gradeQuestion({ ...baseQuestion, type: 'choice', answer: 'AC' }, ['A']).status).toBe('wrong')
+    const options = [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }, { label: 'C', text: '丙' }]
+    expect(gradeQuestion({ ...baseQuestion, type: 'choice', answer: 'AC', options }, ['C', 'A']).status).toBe('correct')
+    expect(gradeQuestion({ ...baseQuestion, type: 'choice', answer: 'AC', options }, ['A']).status).toBe('wrong')
+    expect(gradeQuestion({ ...baseQuestion, type: 'choice', answer: 'D', options }, ['A']).status).toBe('review')
   })
 
   it('grades reading and cloze selections while leaving open reading for self assessment', () => {
@@ -91,7 +93,7 @@ describe('gradeQuestion', () => {
     expect(['correct', 'partial']).toContain(result.status)
   })
 
-  it('sends visual-only questions to self assessment instead of automatic grading', () => {
+  it('holds a cropped image question for visual grading', () => {
     const result = gradeQuestion({
       ...baseQuestion,
       visual: {
@@ -104,11 +106,11 @@ describe('gradeQuestion', () => {
         lineIds: [],
         confidence: 1,
       },
-    }, '')
+    }, ['', '作答过程', ''])
 
     expect(result.status).toBe('review')
     expect(result.score).toBe(0)
-    expect(result.detail).toContain('自评')
+    expect(result.detail).toContain('视觉模型判题')
   })
 })
 

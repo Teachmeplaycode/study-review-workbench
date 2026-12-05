@@ -6,6 +6,7 @@ import RoundSummary from '../components/RoundSummary.vue'
 import { useReviewStore } from '../stores/review'
 import type { ResultFilter } from '../types'
 import { isScoreIncluded } from '../services/grading/grader'
+import { needsLanguageReview } from '../services/judge/languageReview'
 
 const store = useReviewStore()
 const resultList = ref<HTMLElement | null>(null)
@@ -20,13 +21,14 @@ const filterOptions: { label: string; value: ResultFilter }[] = [
 
 const wrongCount = computed(() => store.results.filter((result) => result.status !== 'correct').length)
 const autoGradedCount = computed(() => store.results.filter(isScoreIncluded).length)
+const reviewFailed = computed(() => store.results.some((result) => needsLanguageReview(result) && result.detail.startsWith('AI 判题未完成')))
 const statusParts = computed(() => {
   const count = (status: string) => store.results.filter((result) => result.status === status).length
   return [
     { key: 'correct', label: '答对', count: count('correct') },
     { key: 'partial', label: '部分对', count: count('partial') },
     { key: 'wrong', label: '答错', count: count('wrong') },
-    { key: 'review', label: '待自评', count: count('review') },
+    { key: 'review', label: '待复核', count: count('review') },
   ].filter((part) => part.count)
 })
 
@@ -67,6 +69,10 @@ async function jumpToWrong() {
     <p v-if="store.answerReviewProgress" class="banner" role="status">
       正在补判本轮作答 · {{ store.answerReviewProgress.completed }} / {{ store.answerReviewProgress.total }}
     </p>
+    <div v-else-if="reviewFailed" class="banner">
+      部分题目的 AI 判题未完成。
+      <button class="btn-outline btn-sm" type="button" :disabled="store.submitting" @click="store.openReview()">重试 AI 判题</button>
+    </div>
     <p v-if="store.error" class="banner banner--error" role="alert">{{ store.error }}</p>
     <div class="result-top">
       <header class="result-hero card">
@@ -74,7 +80,7 @@ async function jumpToWrong() {
           <span class="metric-xxl">{{ autoGradedCount ? store.score : '—' }}</span>
           <span class="result-hero__unit">{{ autoGradedCount ? '分' : '' }}</span>
         </div>
-        <p class="muted">{{ autoGradedCount ? `${autoGradedCount} 题自动判分` : '这一轮需要自评' }}<template v-if="hintedCount"> · {{ hintedCount }} 题用过提示，已按比例折算</template></p>
+        <p class="muted">{{ autoGradedCount ? `${autoGradedCount} 题自动判分` : '本轮暂无可计入的分数' }}<template v-if="hintedCount"> · {{ hintedCount }} 题用过提示，已按比例折算</template></p>
         <div class="status-split" role="img" :aria-label="statusParts.map((part) => `${part.label} ${part.count}`).join('，')">
           <i v-for="part in statusParts" :key="part.key" :class="`status-${part.key}`" :style="{ flexGrow: part.count }" />
         </div>

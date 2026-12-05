@@ -5,7 +5,7 @@ import type { GradeStatus, GradedQuestion } from '../types'
 import { isReadingWritingQuestionType } from '../services/questions/questionTypes'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { isMathQuestionType } from '../services/questions/mathResponse'
-import { canSelfAssessResult, isScoreIncluded } from '../services/grading/grader'
+import { canSelfAssessResult, isScoreIncluded, usesRuleBasedScore } from '../services/grading/grader'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import ReadingPassage from './ReadingPassage.vue'
 import MathAnswerView from './MathAnswerView.vue'
@@ -30,11 +30,14 @@ const type = computed(() => props.result.question.type)
 const mathType = computed(() => isMathQuestionType(type.value) ? type.value : null)
 const visualOnly = computed(() => isVisualOnlyQuestion(props.result.question))
 const languageReview = computed(() => props.result.languageReview)
+const gradePending = computed(() => props.assessmentPending && props.result.status === 'review' && !languageReview.value)
+const ruleBasedScore = computed(() => usesRuleBasedScore(props.result))
 const modelReference = computed(() => languageReview.value?.referenceAnswer.trim() ?? '')
 const expectedAnswer = computed(() => props.result.expectedAnswer.trim() ? props.result.expectedAnswer : modelReference.value)
-const usesModelReference = computed(() => Boolean(modelReference.value && !props.result.question.answer.trim()))
+const usesModelReference = computed(() => Boolean(modelReference.value && modelReference.value === expectedAnswer.value.trim()
+  && !props.result.question.answer.trim() && !props.result.question.blankAnswers?.length))
 const alternateReference = computed(() =>
-  usesModelReference.value || modelReference.value === expectedAnswer.value.trim() ? '' : modelReference.value,
+  modelReference.value === expectedAnswer.value.trim() || (ruleBasedScore.value && props.result.question.answer.trim()) ? '' : modelReference.value,
 )
 const readingEvidence = computed(() => {
   const evidence = props.result.question.readingEvidence?.trim()
@@ -48,7 +51,7 @@ const referenceLabel = computed(() => {
 })
 const alternateLabel = computed(() => type.value === 'translation' ? 'AI 建议译文' : type.value === 'writing' ? 'AI 建议范文' : 'AI 建议答案')
 const selfAssessmentText = computed(() => {
-  if (visualOnly.value) return '图片题暂不自动评分，请按实际掌握情况标记。'
+  if (visualOnly.value) return '可以对照题图和作答，标记实际掌握情况。'
   if (type.value === 'translation') return expectedAnswer.value
     ? '对照参考译文，核对原意、措辞和语法后标记掌握情况。'
     : '对照题干，核对自己的译文是否准确、通顺，再标记掌握情况。'
@@ -78,6 +81,7 @@ function answerText(value: string | string[]): string {
 }
 
 function statusLabel(status: GradeStatus): string {
+  if (status === 'review' && gradePending.value) return '待判题'
   if (canSelfAssess.value && (mathType.value || readingWritingType.value || visualOnly.value || type.value === 'code' || !props.result.question.answer.trim())) {
     const visualLabels = {
       correct: '已掌握',
@@ -98,9 +102,11 @@ function statusLabel(status: GradeStatus): string {
 }
 
 function answerLabels(value: string | string[]): string[] {
-  return answerText(value)
+  const answer = answerText(value).trim().toUpperCase()
+  if (/^[A-H]+$/.test(answer)) return [...answer]
+  return answer
     .split(/[、,，/;\s]+/)
-    .map((item) => item.trim().toUpperCase())
+    .map((item) => item.trim())
     .filter(Boolean)
 }
 
@@ -118,7 +124,8 @@ function isExpectedOption(label: string): boolean {
     <header>
       <span class="mono">{{ String(props.index + 1).padStart(2, '0') }}</span>
       <strong>{{ statusLabel(props.result.status) }}</strong>
-      <span v-if="languageReview">AI 评分 · {{ Math.round(props.result.score * 100) }} 分</span>
+      <span v-if="gradePending" role="status">AI 判题中…</span>
+      <span v-else-if="languageReview">{{ ruleBasedScore ? '规则计分 · AI 点评' : 'AI 评分' }} · {{ Math.round(props.result.score * 100) }} 分</span>
       <span v-else-if="canSelfAssess && !isScoreIncluded(props.result)">自评</span>
       <span v-else>{{ Math.round(props.result.score * 100) }} 分</span>
     </header>
@@ -132,7 +139,7 @@ function isExpectedOption(label: string): boolean {
       :asset-url="props.assetUrl"
     />
 
-    <div v-if="canSelfAssess" class="self-assess-panel">
+    <div v-if="canSelfAssess && !gradePending" class="self-assess-panel">
       <p>{{ selfAssessmentText }}</p>
       <div class="self-assess-actions">
         <button type="button" :class="{ active: props.result.status === 'correct' }" :disabled="props.assessmentPending" @click="emit('selfAssess', props.result.question.id, 'correct')">
@@ -150,73 +157,70 @@ function isExpectedOption(label: string): boolean {
     <CodeRunPanel v-if="result.codeResult" :result="result.codeResult" />
     <CodeReviewPanel v-if="result.codeReview" :review="result.codeReview" compact />
 
-    <template v-if="!visualOnly">
-      <div v-if="props.showAnswer && props.result.question.options.length && (!readingWritingType || isChoiceQuestion(props.result.question))" class="result-options">
-        <span class="result-options__label">选项</span>
-        <div class="result-options__grid">
-          <div
-            v-for="option in props.result.question.options"
-            :key="option.label"
-            class="result-option"
-            :class="{ user: isUserOption(option.label), expected: isExpectedOption(option.label) }"
-          >
-            <strong>{{ option.label }}</strong>
-            <p>{{ option.text }}</p>
-            <em v-if="isExpectedOption(option.label)">标准答案</em>
-            <em v-else-if="isUserOption(option.label)">你的选项</em>
-          </div>
+    <div v-if="!visualOnly && props.showAnswer && props.result.question.options.length && (!readingWritingType || isChoiceQuestion(props.result.question))" class="result-options">
+      <span class="result-options__label">选项</span>
+      <div class="result-options__grid">
+        <div
+          v-for="option in props.result.question.options"
+          :key="option.label"
+          class="result-option"
+          :class="{ user: isUserOption(option.label), expected: isExpectedOption(option.label) }"
+        >
+          <strong>{{ option.label }}</strong>
+          <p>{{ option.text }}</p>
+          <em v-if="isExpectedOption(option.label)">标准答案</em>
+          <em v-else-if="isUserOption(option.label)">你的选项</em>
         </div>
       </div>
+    </div>
 
-      <div class="compare-grid">
-        <section>
-          <span><XCircle :size="14" /> 你的答案</span>
-          <MathAnswerView v-if="mathType" :type="mathType" :value="props.result.userAnswer" />
-          <pre v-else-if="props.result.question.type === 'code'" class="code-answer">{{ answerText(props.result.userAnswer) || '未作答' }}</pre>
-          <p v-else>{{ answerText(props.result.userAnswer) || '未作答' }}</p>
-        </section>
-        <section>
-          <span><Eye :size="14" /> {{ referenceLabel }}</span>
-          <template v-if="props.showAnswer && props.result.question.type === 'code'">
-            <template v-for="(part, partIndex) in codeParts" :key="partIndex"><pre v-if="part.code" class="code-answer">{{ part.text }}</pre><p v-else>{{ part.text }}</p></template>
-          </template>
-          <p v-else-if="props.showAnswer">{{ expectedAnswer || '未确定参考答案，请自行复核' }}</p>
-          <p v-else class="answer-hidden">答案已隐藏，点击上方「显示答案」后查看。</p>
-        </section>
-      </div>
-      <section v-if="props.showAnswer && props.result.question.explanation" class="answer-explanation"><strong>解析</strong><p>{{ props.result.question.explanation }}</p></section>
-      <section v-if="props.showAnswer && readingEvidence" class="answer-explanation"><strong>原文依据</strong><p lang="en">{{ readingEvidence }}</p></section>
-      <section v-if="props.showAnswer && languageReview" class="answer-explanation language-review" aria-label="AI 点评">
-        <div class="language-review__heading">
-          <strong>AI 点评</strong>
-          <span v-if="languageReview.model" class="muted small">{{ languageReview.model }}</span>
-        </div>
-        <p>{{ languageReview.summary }}</p>
-        <div v-if="alternateReference" class="language-review__alternate">
-          <strong>{{ alternateLabel }}</strong>
-          <p>{{ alternateReference }}</p>
-        </div>
-        <ol v-if="languageReview.issues.length" class="language-review__issues" aria-label="逐处修改建议">
-          <li v-for="(issue, issueIndex) in languageReview.issues" :key="issueIndex">
-            <dl v-if="issue.original || issue.suggestion">
-              <template v-if="issue.original">
-                <dt>{{ type === 'translation' ? '原译' : '原答' }}</dt>
-                <dd>{{ issue.original }}</dd>
-              </template>
-              <template v-if="issue.suggestion">
-                <dt>建议</dt>
-                <dd>{{ issue.suggestion }}</dd>
-              </template>
-            </dl>
-            <p v-if="issue.reason" class="muted">{{ issue.reason }}</p>
-          </li>
-        </ol>
+    <div class="compare-grid">
+      <section>
+        <span><XCircle :size="14" /> 你的答案</span>
+        <MathAnswerView v-if="mathType || visualOnly" :type="mathType ?? undefined" :value="props.result.userAnswer" />
+        <pre v-else-if="props.result.question.type === 'code'" class="code-answer">{{ answerText(props.result.userAnswer) || '未作答' }}</pre>
+        <p v-else>{{ answerText(props.result.userAnswer) || '未作答' }}</p>
       </section>
-      <QuestionReferenceLink v-if="props.showAnswer && props.result.question.reference" :source="props.result.question.reference" />
-      <p v-if="props.showAnswer && props.result.question.answerSource === 'ai' && !usesModelReference" class="setup-hint">参考答案由 AI 生成</p>
-    </template>
-
-    <footer v-if="!languageReview">{{ props.result.detail }}</footer>
+      <section>
+        <span><Eye :size="14" /> {{ referenceLabel }}</span>
+        <template v-if="props.showAnswer && props.result.question.type === 'code' && !visualOnly && codeParts.length">
+          <template v-for="(part, partIndex) in codeParts" :key="partIndex"><pre v-if="part.code" class="code-answer">{{ part.text }}</pre><p v-else>{{ part.text }}</p></template>
+        </template>
+        <p v-else-if="props.showAnswer">{{ expectedAnswer || '未确定参考答案，请自行复核' }}</p>
+        <p v-else class="answer-hidden">答案已隐藏，点击上方「显示答案」后查看。</p>
+      </section>
+    </div>
+    <section v-if="props.showAnswer && props.result.question.explanation" class="answer-explanation"><strong>解析</strong><p>{{ props.result.question.explanation }}</p></section>
+    <section v-if="props.showAnswer && readingEvidence" class="answer-explanation"><strong>原文依据</strong><p lang="en">{{ readingEvidence }}</p></section>
+    <section v-if="props.showAnswer && languageReview" class="answer-explanation language-review" aria-label="AI 点评">
+      <div class="language-review__heading">
+        <strong>AI 点评</strong>
+        <span v-if="languageReview.model" class="muted small">{{ languageReview.model }}</span>
+      </div>
+      <p>{{ languageReview.summary }}</p>
+      <div v-if="alternateReference" class="language-review__alternate">
+        <strong>{{ alternateLabel }}</strong>
+        <p>{{ alternateReference }}</p>
+      </div>
+      <ol v-if="languageReview.issues.length" class="language-review__issues" aria-label="逐处修改建议">
+        <li v-for="(issue, issueIndex) in languageReview.issues" :key="issueIndex">
+          <dl v-if="issue.original || issue.suggestion">
+            <template v-if="issue.original">
+              <dt>{{ type === 'translation' ? '原译' : '原答' }}</dt>
+              <dd>{{ issue.original }}</dd>
+            </template>
+            <template v-if="issue.suggestion">
+              <dt>建议</dt>
+              <dd>{{ issue.suggestion }}</dd>
+            </template>
+          </dl>
+          <p v-if="issue.reason" class="muted">{{ issue.reason }}</p>
+        </li>
+      </ol>
+    </section>
+    <QuestionReferenceLink v-if="props.showAnswer && props.result.question.reference" :source="props.result.question.reference" />
+    <p v-if="props.showAnswer && props.result.question.answerSource === 'ai' && !usesModelReference" class="setup-hint">参考答案由 AI 生成</p>
+    <footer v-if="!languageReview && !gradePending">{{ props.result.detail }}</footer>
   </article>
 </template>
 

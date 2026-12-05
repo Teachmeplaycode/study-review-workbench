@@ -96,7 +96,7 @@ function updateTypes(types: QuestionType[]) {
 
       <div v-if="onlyVisualQuestions" class="setup-block">
         <span class="field-label">图片题</span>
-        <p class="muted small">这份题库都是框选截图题，会直接显示截图，作答后自评。</p>
+        <p class="muted small">按题目截图作答。交卷后，视觉模型会结合题图和作答评分。</p>
       </div>
       <div v-else class="setup-block">
         <QuestionTypePicker

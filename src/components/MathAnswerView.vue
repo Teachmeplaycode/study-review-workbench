@@ -3,16 +3,18 @@ import { computed } from 'vue'
 import type { MathQuestionType } from '../types'
 import { isMathImage, mathResponse } from '../services/questions/mathResponse'
 
-const props = defineProps<{ type: MathQuestionType; value?: string | string[] }>()
+const props = defineProps<{ type?: MathQuestionType; value?: string | string[] }>()
 
 const response = computed(() => mathResponse(props.value))
 const image = computed(() => isMathImage(response.value[2]) ? response.value[2] : '')
-const notesLabel = computed(() => props.type === 'calculation' ? '计算过程' : props.type === 'proof' ? '证明过程' : '作图说明')
+const text = computed(() => response.value.slice(0, 2).filter((part) => part.trim()).join('\n'))
+const notesLabel = computed(() => props.type === 'calculation' ? '计算过程' : props.type === 'proof' ? '证明过程' : props.type === 'drawing' ? '作图说明' : '')
 </script>
 
 <template>
   <div class="math-answer-view">
-    <dl v-if="response[0].trim() || response[1].trim()">
+    <p v-if="!type && text" class="math-answer-view__text">{{ text }}</p>
+    <dl v-else-if="response[0].trim() || response[1].trim()">
       <template v-if="response[0].trim()">
         <dt>最终结果</dt>
         <dd>{{ response[0] }}</dd>
@@ -51,6 +53,12 @@ const notesLabel = computed(() => props.type === 'calculation' ? '计算过程' 
 }
 
 .math-answer-view dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.math-answer-view__text {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;

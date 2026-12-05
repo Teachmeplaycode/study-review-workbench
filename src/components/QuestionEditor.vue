@@ -99,7 +99,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
     />
 
     <p v-if="visualOnly" class="visual-editor-note">
-      图片题交卷后可自评。选择计算题、作图题或证明题后，交卷时会把框选截图交给视觉模型判题。
+      交卷时，视觉模型会结合当前题图和作答评分。可以选择计算题、作图题或证明题以使用对应的作答方式。
     </p>
 
     <template v-else>

@@ -1,6 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import type { Attempt, GradedQuestion, GradeStatus, KnowledgeStat, MasterySnapshot, MistakeEntry, QuestionReviewStat, StudyAsset, StudySet } from '../../types'
-import { summarizeScore } from '../grading/grader'
+import { isManualAssessment, summarizeScore } from '../grading/grader'
 import { applyResults, mistakeId } from '../mistakes/mistakeBook'
 import { restoreQuestionType } from '../questions/questionTypes'
 
@@ -54,14 +54,17 @@ export async function reviseAttemptLanguageReviews(attempt: Attempt): Promise<vo
     }
     let changed = false
     for (const pending of saved.results) {
-      if (pending.status !== 'review' || pending.languageReview || pending.detail === DEFERRED_BY_USER) continue
+      if (pending.languageReview || pending.codeReview || isManualAssessment(pending)) continue
       const grade = candidates.get(pending.question.id)
       if (!grade?.languageReview || grade.question.type !== pending.question.type ||
         grade.question.stem !== pending.question.stem || grade.question.passage !== pending.question.passage ||
         grade.question.answer !== pending.question.answer ||
         JSON.stringify(grade.userAnswer) !== JSON.stringify(pending.userAnswer)) continue
 
+      const previousStatus = pending.status
+      const previousScore = pending.score
       pending.languageReview = grade.languageReview
+      pending.aiFeedbackOnly = grade.aiFeedbackOnly
       pending.expectedAnswer = grade.expectedAnswer
       pending.score = grade.score
       pending.status = grade.status
@@ -69,9 +72,10 @@ export async function reviseAttemptLanguageReviews(attempt: Attempt): Promise<vo
       if (grade.hintsUsed !== undefined) pending.hintsUsed = grade.hintsUsed
       changed = true
 
+      if (pending.status === previousStatus && pending.score === previousScore) continue
       const stat = await stats.get(createReviewStatId(saved.studySetId, pending.question.id))
       if (stat?.lastAttemptAt === saved.createdAt) {
-        updateReviewStat(stat, 'review', pending)
+        updateReviewStat(stat, previousStatus, pending)
         await stats.put(stat)
         const mistake = await mistakes.get(mistakeId(saved.studySetId, pending.question.id))
         if ((mistake?.resolvedAt ?? 0) <= saved.createdAt) {
