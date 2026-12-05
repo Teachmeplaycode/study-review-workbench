@@ -1,5 +1,6 @@
 import type { CodeReview, CodeSubmission, GradedQuestion, GradeStatus, LanguageReview, QuizQuestion, UserAnswer } from '../../types'
 import { isReadingWritingQuestionType } from '../questions/questionTypes'
+import { hasMathAnswer, isMathQuestionType } from '../questions/mathResponse'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../questions/visualQuestion'
 import { CODE_VERDICT_LABELS } from '../judge/codeJudge'
 import { jaccardSimilarity, keywordCoverage, normalizeAnswer, splitExpectedAnswer } from './normalize'
@@ -17,6 +18,11 @@ export function gradeQuiz(questions: QuizQuestion[], answers: UserAnswer[], code
 const REVIEW_STATUS: Record<CodeReview['verdict'], GradeStatus> = { correct: 'correct', partial: 'partial', wrong: 'wrong' }
 
 export function gradeQuestion(question: QuizQuestion, userAnswer: string | string[], submission?: CodeSubmission, review?: CodeReview): GradedQuestion {
+  if (isMathQuestionType(question.type)) {
+    return { question, userAnswer, expectedAnswer: question.answer, score: 0, status: 'review',
+      detail: hasMathAnswer(question.type, userAnswer) ? '等待视觉模型判题' : '未提交作答' }
+  }
+
   if (isVisualOnlyQuestion(question)) {
     return gradeVisual(question, userAnswer)
   }
@@ -77,6 +83,7 @@ export function isScoreIncluded(result: GradedQuestion): boolean {
   const { question, codeResult } = result
   if (isVisualOnlyQuestion(question)) return false
   if (result.languageReview) return true
+  if (isMathQuestionType(question.type)) return false
   if (question.type === 'code') return Boolean(codeResult?.total || result.codeReview)
   if (isReadingWritingQuestionType(question.type)) return isChoiceQuestion(question) ? hasLanguageChoiceKey(question) : isLanguageObjective(question)
   return Boolean(question.answer.trim())
@@ -85,6 +92,7 @@ export function isScoreIncluded(result: GradedQuestion): boolean {
 export function canSelfAssessResult(result: GradedQuestion): boolean {
   const { question, codeResult } = result
   if (result.languageReview) return false
+  if (isMathQuestionType(question.type)) return hasMathAnswer(question.type, result.userAnswer)
   if (isReadingWritingQuestionType(question.type)) return !isScoreIncluded(result)
   return !codeResult && (isVisualOnlyQuestion(question) || question.type === 'code' || question.type === 'short' || !question.answer.trim())
 }

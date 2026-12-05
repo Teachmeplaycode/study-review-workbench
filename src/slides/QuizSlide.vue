@@ -7,6 +7,7 @@ import QuestionStrip from '../components/QuestionStrip.vue'
 import QuestionNumbers from '../components/QuestionNumbers.vue'
 import { useReviewStore } from '../stores/review'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { hasMathAnswer, isMathQuestionType } from '../services/questions/mathResponse'
 import { hasAnswer } from '../stores/reviewHelpers'
 
 const store = useReviewStore()
@@ -18,13 +19,15 @@ const currentSource = computed(() => {
 })
 const confirmSubmit = ref(false)
 const runningCode = ref(false)
+const editingMathImage = ref(false)
 const total = computed(() => store.quizQuestions.length)
 const unanswered = computed(() => total.value - store.answeredCount)
-const locked = computed(() => runningCode.value || store.submitting)
+const locked = computed(() => runningCode.value || editingMathImage.value || store.submitting)
 // "auto" keeps numbers while they still fit comfortably, and switches to the strip for long rounds.
 const numberNav = computed(() => store.uiPrefs.quizNav === 'numbers' || (store.uiPrefs.quizNav === 'auto' && total.value <= 40))
 
 function submit() {
+  if (locked.value) return
   if (unanswered.value > 0 && !confirmSubmit.value) {
     confirmSubmit.value = true
     return
@@ -40,7 +43,9 @@ function jump(index: number) {
 
 function isDone(index: number): boolean {
   const question = store.quizQuestions[index]
-  return Boolean(question) && (isVisualOnlyQuestion(question) || hasAnswer(store.answers[question.id]))
+  if (!question) return false
+  const answer = store.answers[question.id]
+  return isMathQuestionType(question.type) ? hasMathAnswer(question.type, answer) : isVisualOnlyQuestion(question) || hasAnswer(answer)
 }
 
 let advanceTimer: ReturnType<typeof setTimeout> | undefined
@@ -121,6 +126,7 @@ onBeforeUnmount(() => {
         :value="store.answers[currentQuestion.id]"
         :asset-url="currentQuestion.visual ? store.assetUrls[currentQuestion.visual.assetId] : undefined"
         @answer="onAnswer"
+        @busy="editingMathImage = $event"
       />
       <div v-else class="empty-panel card">
         <p>这一轮没有可作答的题目。</p>

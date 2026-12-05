@@ -7,12 +7,12 @@ import ImportNotices from '../components/ImportNotices.vue'
 import MasteryRing from '../components/MasteryRing.vue'
 import QuestionTypePicker from '../components/QuestionTypePicker.vue'
 import { useReviewStore } from '../stores/review'
-import { READING_WRITING_QUESTION_TYPES, type ImportMode, type QuestionType, type StudySet } from '../types'
+import { MATH_QUESTION_TYPES, READING_WRITING_QUESTION_TYPES, type ImportMode, type QuestionType, type StudySet } from '../types'
 import { questionTypePickerOptions } from '../services/questions/typePickerOptions'
 
 const store = useReviewStore()
 
-const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 'short', ...READING_WRITING_QUESTION_TYPES])
+const typeOptions = questionTypePickerOptions(['choice', 'true_false', 'blank', 'short', ...MATH_QUESTION_TYPES, ...READING_WRITING_QUESTION_TYPES])
 
 const materialMode = computed(() => store.importMode === 'material')
 const canSearchPractice = computed(() => store.aiSettings?.provider === 'deepseek' && store.aiSettings.hasApiKey)

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { ChevronDown, Combine, EyeOff, Plus, RotateCcw, Scissors, Trash2 } from 'lucide-vue-next'
-import { QUESTION_TYPES, type ParsedQuestion, type QuestionOption, type QuestionType } from '../types'
+import { MATH_QUESTION_TYPES, QUESTION_TYPES, type ParsedQuestion, type QuestionOption, type QuestionType } from '../types'
 import { isChoiceQuestion, isVisualOnlyQuestion, QUESTION_TYPE_LABELS, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import CodeTestEditor from './CodeTestEditor.vue'
@@ -27,6 +28,8 @@ const emit = defineEmits<{
 }>()
 
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
+const hasQuestionCrop = computed(() => props.question.visual && props.question.visual.source !== 'synthetic_text')
+const typeOptions = computed<readonly QuestionType[]>(() => hasQuestionCrop.value ? ['short', ...MATH_QUESTION_TYPES] : QUESTION_TYPES)
 const allowsOptions = computed(() => ['choice', 'reading', 'passage_cloze'].includes(props.question.type))
 const allowsAliases = computed(() => ['vocabulary', 'passage_cloze', 'translation'].includes(props.question.type) && !isChoiceQuestion(props.question))
 const aliases = computed(() => props.question.blankAnswers?.map((group) => group.join(' | ')).join('\n') ?? '')
@@ -76,10 +79,9 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <span v-if="question.warnings.length" class="warning">{{ question.warnings[0] }}</span>
       </div>
 
-      <span v-if="visualOnly" class="visual-type-pill">图片题</span>
-      <label v-else class="select-wrap">
-        <select :value="question.type" aria-label="题型" @change="patchType">
-          <option v-for="type in QUESTION_TYPES" :key="type" :value="type">{{ QUESTION_TYPE_LABELS[type] }}</option>
+      <label class="select-wrap">
+        <select :value="visualOnly ? 'short' : question.type" aria-label="题型" @change="patchType">
+          <option v-for="type in typeOptions" :key="type" :value="type">{{ type === 'short' && hasQuestionCrop ? '图片题' : QUESTION_TYPE_LABELS[type] }}</option>
         </select>
         <ChevronDown :size="14" />
       </label>
@@ -97,7 +99,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
     />
 
     <p v-if="visualOnly" class="visual-editor-note">
-      该题会直接以当前框选截图出题，提交后进入自评。
+      图片题交卷后可自评。选择计算题、作图题或证明题后，交卷时会把框选截图交给视觉模型判题。
     </p>
 
     <template v-else>
@@ -138,7 +140,7 @@ function patchOption(optionIndex: number, field: keyof QuestionOption, event: Ev
         <textarea :value="aliases" rows="2" @change="patchAliases" />
         <small class="muted">{{ question.type === 'passage_cloze' ? '每行对应一个空，备选答案用 | 分隔。' : '多个等价答案用 | 分隔。' }}</small>
       </label>
-      <label class="field"><span>解析 {{ question.answerSource === 'ai' ? '· AI 生成答案' : '' }}</span><textarea :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" /></label>
+      <label class="field"><span>{{ isMathQuestionType(question.type) ? '解析与评分要点' : '解析' }} {{ question.answerSource === 'ai' ? '· AI 生成答案' : '' }}</span><textarea :value="question.explanation || ''" rows="2" @input="patchText('explanation', $event)" /></label>
       <QuestionReferenceLink v-if="question.reference" :source="question.reference" />
       <CodeTestEditor v-if="question.type === 'code'" :question="question" @update="emit('patch', question.id, { programming: $event })" />
     </template>

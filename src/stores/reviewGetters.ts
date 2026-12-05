@@ -5,6 +5,7 @@ import { isVisualOnlyQuestion } from '../services/questions/visualQuestion'
 import { isPracticeQuestion } from '../services/questions/questionTypes'
 import { countReviewQueue, filterQuestionPool } from '../services/quiz/session'
 import { hasAnswer } from './reviewHelpers'
+import { hasMathAnswer, isMathQuestionType } from '../services/questions/mathResponse'
 import type { ReviewState } from './reviewState'
 
 export function enabledQuestions(state: ReviewState): ParsedQuestion[] {
@@ -25,7 +26,9 @@ export function availableQuizQuestions(state: ReviewState): ParsedQuestion[] {
 }
 
 export function answeredCount(state: ReviewState): number {
-  return state.quizQuestions.filter((question) => isVisualOnlyQuestion(question) || hasAnswer(state.answers[question.id])).length
+  return state.quizQuestions.filter((question) => isMathQuestionType(question.type)
+    ? hasMathAnswer(question.type, state.answers[question.id])
+    : isVisualOnlyQuestion(question) || hasAnswer(state.answers[question.id])).length
 }
 
 export function score(state: ReviewState): number {

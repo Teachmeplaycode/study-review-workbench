@@ -566,6 +566,19 @@ onBeforeUnmount(() => {
                 <input type="checkbox" :checked="store.assist.autoComplete" @change="store.setAssist({ autoComplete: ($event.target as HTMLInputElement).checked })" /> 写简答或作文时停顿片刻自动续写
               </label>
             </section>
+            <section class="usage usage-config" aria-label="视觉判题">
+              <div class="usage__head">
+                <div>
+                  <strong>视觉判题</strong>
+                  <p class="muted small">使用云端视觉模型评判计算题、作图题和证明题，支持手写照片与画板作答。</p>
+                </div>
+              </div>
+              <label class="model-field usage-model">
+                <span class="muted small">视觉判题模型</span>
+                <input v-model.trim="draft.visionReviewApiModel" list="api-models" spellcheck="false" maxlength="120"
+                  :placeholder="draft.provider === 'deepseek' ? '默认 · deepseek-flash' : '填写支持图像输入的模型 ID'" />
+              </label>
+            </section>
           </template>
 
           <datalist id="api-models"><option v-for="name in apiModels" :key="name" :value="name" /></datalist>

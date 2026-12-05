@@ -177,7 +177,7 @@ def test_all_ai_roles_inherit_default_deepseek_model(tmp_path):
     settings = SettingsStore(tmp_path / "s.sqlite").get()
     assert settings["provider"] == "deepseek" and settings["model"] == "deepseek-flash"
     assert all(settings[key] == "api" for key in ("generator", "assistProvider", "completionProvider", "typeReviewProvider", "codeReviewer"))
-    assert all(settings[key] == "" for key in ("assistApiModel", "completionApiModel", "typeReviewApiModel", "reviewApiModel"))
+    assert all(settings[key] == "" for key in ("assistApiModel", "completionApiModel", "typeReviewApiModel", "reviewApiModel", "visionReviewApiModel"))
     assert settings["codeReviewModel"] == "qwen3.5:9b"
 
 
@@ -185,10 +185,12 @@ def test_model_role_override_can_be_set_and_cleared_independently(tmp_path):
     from server.settings_store import role_model_settings
 
     store = SettingsStore(tmp_path / "s.sqlite")
-    store.save({"assistApiModel": "deepseek-v4-pro", "completionProvider": "ollama"})
+    store.save({"assistApiModel": "deepseek-v4-pro", "completionProvider": "ollama", "visionReviewApiModel": "visual-model"})
     settings = store.get(secret=True)
     cloud, model = role_model_settings(settings, "assistProvider", "assistApiModel", "assistModel")
     local, local_model = role_model_settings(settings, "completionProvider", "completionApiModel", "completionModel")
     assert cloud["generator"] == "api" and model == "deepseek-v4-pro"
     assert local["generator"] == "ollama" and local_model == settings["completionModel"]
     assert store.save({"assistApiModel": ""})["assistApiModel"] == ""
+    assert store.get()["visionReviewApiModel"] == "visual-model"
+    assert store.save({"visionReviewApiModel": ""})["visionReviewApiModel"] == ""

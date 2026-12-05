@@ -4,9 +4,11 @@ import { CheckCircle2, Eye, RotateCcw, XCircle } from 'lucide-vue-next'
 import type { GradeStatus, GradedQuestion } from '../types'
 import { isReadingWritingQuestionType } from '../services/questions/questionTypes'
 import { isChoiceQuestion, isVisualOnlyQuestion } from '../services/questions/visualQuestion'
+import { isMathQuestionType } from '../services/questions/mathResponse'
 import { canSelfAssessResult, isScoreIncluded } from '../services/grading/grader'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import ReadingPassage from './ReadingPassage.vue'
+import MathAnswerView from './MathAnswerView.vue'
 import QuestionReferenceLink from './QuestionReferenceLink.vue'
 import CodeRunPanel from './CodeRunPanel.vue'
 import CodeReviewPanel from './CodeReviewPanel.vue'
@@ -23,9 +25,10 @@ const emit = defineEmits<{
   selfAssess: [questionId: string, status: 'correct' | 'review' | 'wrong']
 }>()
 
-const visualOnly = computed(() => isVisualOnlyQuestion(props.result.question))
 const canSelfAssess = computed(() => canSelfAssessResult(props.result))
 const type = computed(() => props.result.question.type)
+const mathType = computed(() => isMathQuestionType(type.value) ? type.value : null)
+const visualOnly = computed(() => isVisualOnlyQuestion(props.result.question))
 const languageReview = computed(() => props.result.languageReview)
 const modelReference = computed(() => languageReview.value?.referenceAnswer.trim() ?? '')
 const expectedAnswer = computed(() => props.result.expectedAnswer.trim() ? props.result.expectedAnswer : modelReference.value)
@@ -51,6 +54,9 @@ const selfAssessmentText = computed(() => {
     : '对照题干，核对自己的译文是否准确、通顺，再标记掌握情况。'
   if (type.value === 'writing') return '对照范文和评分要点，从内容、结构和语言表达自评。'
   if (type.value === 'reading') return '核对参考答案和文章依据后标记掌握情况。'
+  if (type.value === 'calculation') return '核对计算过程、结果和单位后标记掌握情况。'
+  if (type.value === 'drawing') return '核对图形、比例和标注后标记掌握情况。'
+  if (type.value === 'proof') return '核对论证依据和每一步推理后标记掌握情况。'
   if (readingWritingType.value) return '核对参考答案后标记掌握情况。'
   return '请对照参考答案标记掌握情况。简答题的文本估分可在此修正。'
 })
@@ -72,7 +78,7 @@ function answerText(value: string | string[]): string {
 }
 
 function statusLabel(status: GradeStatus): string {
-  if (canSelfAssess.value && (readingWritingType.value || visualOnly.value || type.value === 'code' || !props.result.question.answer.trim())) {
+  if (canSelfAssess.value && (mathType.value || readingWritingType.value || visualOnly.value || type.value === 'code' || !props.result.question.answer.trim())) {
     const visualLabels = {
       correct: '已掌握',
       partial: '部分掌握',
@@ -165,7 +171,8 @@ function isExpectedOption(label: string): boolean {
       <div class="compare-grid">
         <section>
           <span><XCircle :size="14" /> 你的答案</span>
-          <pre v-if="props.result.question.type === 'code'" class="code-answer">{{ answerText(props.result.userAnswer) || '未作答' }}</pre>
+          <MathAnswerView v-if="mathType" :type="mathType" :value="props.result.userAnswer" />
+          <pre v-else-if="props.result.question.type === 'code'" class="code-answer">{{ answerText(props.result.userAnswer) || '未作答' }}</pre>
           <p v-else>{{ answerText(props.result.userAnswer) || '未作答' }}</p>
         </section>
         <section>

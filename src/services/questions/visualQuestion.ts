@@ -1,13 +1,14 @@
 import type { ParsedQuestion, QuestionType } from '../../types'
+import { isMathQuestionType } from './mathResponse'
 
-type VisualQuestion = Pick<ParsedQuestion, 'visual'>
+type VisualQuestion = Pick<ParsedQuestion, 'type' | 'visual'>
 
 export function isChoiceQuestion(question: Pick<ParsedQuestion, 'type' | 'options'>): boolean {
   return question.type === 'choice' || (['reading', 'passage_cloze'].includes(question.type) && question.options.length >= 2)
 }
 
 export function isVisualOnlyQuestion(question: VisualQuestion): boolean {
-  return Boolean(question.visual && question.visual.source !== 'synthetic_text')
+  return Boolean(question.visual && question.visual.source !== 'synthetic_text' && !isMathQuestionType(question.type))
 }
 
 export function visualQuestionStem(pageNumber: number, ordinal: number): string {
@@ -44,6 +45,9 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   blank: '填空题',
   short: '简答题',
   code: '编程题',
+  calculation: '计算题',
+  drawing: '作图题',
+  proof: '证明题',
   cloze: '挖空默写',
   reading: '阅读理解',
   writing: '写作',
@@ -52,7 +56,7 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   vocabulary: '词汇',
 }
 
-export function visualQuestionTypeLabel(question: Pick<ParsedQuestion, 'type'> & VisualQuestion): string {
+export function visualQuestionTypeLabel(question: VisualQuestion): string {
   if (isVisualOnlyQuestion(question)) return '图片题'
   return QUESTION_TYPE_LABELS[question.type]
 }

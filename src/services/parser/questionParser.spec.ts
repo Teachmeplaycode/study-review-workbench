@@ -2,6 +2,40 @@ import { describe, expect, it } from 'vitest'
 import { parseQuestions } from './questionParser'
 
 describe('parseQuestions', () => {
+  it('imports calculation, drawing and proof sections and keeps rubric out of the reference answer', () => {
+    const questions = parseQuestions(`## 高数计算题
+1. 求 ∫₀¹ x² dx，写出步骤。
+答案：x³/3 在 0 与 1 处的差为 1/3。
+评分要点：原函数与代入上下限各占一半。
+二、作图题
+1. 在同一坐标系中画出 y=x²。
+标注 A. 顶点；B. 对称轴。
+评分标准：顶点和对称轴各占一半。
+## 数学证明题
+1. 证明任意两个奇数的和为偶数。
+参考答案：设两数为 2m+1 和 2n+1，其和为 2(m+n+1)。`)
+
+    expect(questions.map((question) => question.type)).toEqual(['calculation', 'drawing', 'proof'])
+    expect(questions[0]).toMatchObject({ answer: 'x³/3 在 0 与 1 处的差为 1/3。', explanation: '原函数与代入上下限各占一半。' })
+    expect(questions[1]).toMatchObject({ options: [], answerSource: 'missing', explanation: '顶点和对称轴各占一半。' })
+    expect(questions[1].stem).toContain('A. 顶点；B. 对称轴。')
+    expect(questions[1].stem).not.toContain('评分标准')
+    expect(questions[2].answer).toContain('2(m+n+1)')
+  })
+
+  it('classifies an unheaded proof and preserves a calculation choice', () => {
+    const questions = parseQuestions(`1. 证明任意两个奇数的和为偶数。
+设 m,n 为任意整数。
+2. 计算 2+2 的值并选择答案。
+A. 4
+B. 5`)
+
+    expect(questions.map((question) => question.type)).toEqual(['proof', 'choice'])
+    expect(questions[0].stem).toContain('设 m,n 为任意整数。')
+    expect(questions[0].answer).toBe('')
+    expect(questions[1].options).toHaveLength(2)
+  })
+
   it('imports annotated reading, vocabulary, cloze and writing as independent types', () => {
     const questions = parseQuestions(`## Reading Comprehension
 Mia missed the bus and walked to school.

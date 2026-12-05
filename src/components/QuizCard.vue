@@ -5,8 +5,10 @@ import type { QuizQuestion } from '../types'
 import { languageAnswerGroups } from '../services/grading/language'
 import { splitExpectedAnswer } from '../services/grading/normalize'
 import { isChoiceQuestion, isVisualOnlyQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
+import { isMathQuestionType } from '../services/questions/mathResponse'
 import QuestionVisualImage from './QuestionVisualImage.vue'
 import ReadingPassage from './ReadingPassage.vue'
+import MathAnswerFields from './MathAnswerFields.vue'
 import AnswerAssist from './AnswerAssist.vue'
 import { useReviewStore } from '../stores/review'
 
@@ -20,6 +22,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   answer: [questionId: string, value: string | string[]]
+  busy: [value: boolean]
 }>()
 
 const store = useReviewStore()
@@ -43,6 +46,7 @@ function onEssayKey(event: KeyboardEvent) {
 }
 
 const selectedText = computed(() => (Array.isArray(props.value) ? props.value.join(' ') : props.value ?? ''))
+const mathType = computed(() => isMathQuestionType(props.question.type) ? props.question.type : null)
 const visualOnly = computed(() => isVisualOnlyQuestion(props.question))
 const typeLabel = computed(() => visualQuestionTypeLabel(props.question))
 const choice = computed(() => isChoiceQuestion(props.question))
@@ -199,6 +203,15 @@ function blankIndex(part: string): number {
           />
         </div>
       </template>
+
+      <MathAnswerFields
+        v-else-if="mathType"
+        :type="mathType"
+        :model-value="value"
+        :disabled="store.submitting"
+        @update:model-value="emit('answer', question.id, $event)"
+        @busy="emit('busy', $event)"
+      />
 
       <label v-else class="essay-box">
         <span><PenLine :size="16" /> {{ essayLabel }}</span>

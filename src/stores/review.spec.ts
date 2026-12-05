@@ -4,7 +4,7 @@ import type { Attempt, OcrPage, StudySet } from '../types'
 import { listAttempts, recordReviewStats, reviseAttemptLanguageReviews, saveAttempt, saveImportedStudySet } from '../services/db/indexedDb'
 import { setBrowserOcrAdapter } from '../services/importers/browserOcr'
 import { useReviewStore } from './review'
-import { requestCodeReview } from '../services/judge/codeReview'
+import { judgeRequest, requestCodeReview } from '../services/judge/codeReview'
 import { requestLanguageReview } from '../services/judge/languageReview'
 import { gradeQuestion } from '../services/grading/grader'
 
@@ -14,6 +14,7 @@ vi.mock('../services/judge/languageReview', async (importOriginal) => ({
 }))
 
 vi.mock('../services/judge/codeReview', () => ({
+  judgeRequest: vi.fn(),
   requestCodeReview: vi.fn((input: { source: string; language: string }) => Promise.resolve({
     verdict: 'partial', score: 60, summary: '缺少标准化', requirements: [], issues: [], suggestion: '', run: null, model: 'm', reviewedAt: 1, source: input.source, language: input.language,
   })),
@@ -415,6 +416,50 @@ describe('review store language grading', () => {
     })
     expect(store.score).toBe(100)
     expect(saveAttempt).toHaveBeenCalledTimes(1)
+  })
+
+  it('submits math photos, drawings and typed proofs through the grading route before saving', async () => {
+    const store = useReviewStore()
+    const set = makeStudySet()
+    const base = { ...set.questions[0], options: [], answer: '' }
+    set.questions = [
+      { ...base, id: 'calc', type: 'calculation', stem: '计算 6×7', answer: '42', explanation: '检查乘法步骤' },
+      { ...base, id: 'draw', type: 'drawing', stem: '画出一个直角' },
+      { ...base, id: 'proof', type: 'proof', stem: '证明奇数的平方为奇数' },
+      { ...base, id: 'empty', type: 'drawing', stem: '画出直线' },
+    ]
+    const actual = await vi.importActual<typeof import('../services/judge/languageReview')>('../services/judge/languageReview')
+    vi.mocked(requestLanguageReview).mockImplementation(actual.requestLanguageReview)
+    const mathReview = { ...review, score: 65, summary: '关键步骤正确，标注需要补全。', model: 'vision' }
+    vi.mocked(judgeRequest).mockResolvedValue(mathReview)
+    const photo = 'data:image/jpeg;base64,Y2FsYw=='
+    const drawing = 'data:image/png;base64,ZHJhdw=='
+    const proof = '设 n=2k+1，n²=4k(k+1)+1，因此 n² 为奇数。'
+
+    store.currentSet = set
+    store.startQuiz()
+    store.setAnswer('calc', ['42', '', photo])
+    store.setAnswer('draw', ['', '', drawing])
+    store.setAnswer('proof', ['', proof, ''])
+    store.setAnswer('empty', ['', '过原点', ''])
+    expect(store.answeredCount).toBe(3)
+    await store.submitQuiz()
+
+    expect(vi.mocked(judgeRequest).mock.calls.map(([url]) => url)).toEqual(Array(3).fill('/api/language/review'))
+    const requests = vi.mocked(judgeRequest).mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
+    expect(requests).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: 'calculation', answer: '结果：42', image: photo, reference: '42', rubric: '检查乘法步骤' }),
+      expect.objectContaining({ type: 'drawing', answer: '', image: drawing }),
+      { type: 'proof', stem: '证明奇数的平方为奇数', answer: proof, reference: '' },
+    ]))
+    expect(saveAttempt).toHaveBeenCalledWith(expect.objectContaining({
+      answers: expect.arrayContaining([{ questionId: 'calc', value: ['42', '', photo] }]),
+      results: expect.arrayContaining([
+        expect.objectContaining({ question: expect.objectContaining({ id: 'draw' }), userAnswer: ['', '', drawing], languageReview: mathReview }),
+        expect.objectContaining({ question: expect.objectContaining({ id: 'empty' }), detail: '未提交作答' }),
+      ]),
+      score: 65,
+    }))
   })
 
   it('reopens and grades the previously submitted round with the same attempt id', async () => {

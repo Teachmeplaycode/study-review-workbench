@@ -55,6 +55,31 @@ def test_parse_points_keeps_only_terms_present_in_text():
     assert point["importance"] == 3
 
 
+def test_generates_only_selected_math_types_with_rubrics():
+    async def run():
+        examples = [
+            {"type": "calculation", "stem": "计算 2、4 的均值。", "answer": "(2+4)/2=3。", "explanation": "先求和，再除以数值个数。"},
+            {"type": "drawing", "stem": "在数轴上标出 2、4 与其均值。", "answer": "按顺序标点 2、3、4，中间点标记为均值。", "explanation": "三个点及均值标签。"},
+            {"type": "proof", "stem": "证明两个实数的均值等于它们在数轴上的中点坐标。", "answer": "中点到两端等距：m-a=b-m，故 m=(a+b)/2。", "explanation": "由等距关系推出均值公式。"},
+        ]
+        selected = [item["type"] for item in examples]
+
+        async def chat(system, parts, instruction, parse):
+            assert system == QUESTION_PROMPT
+            assert all(f"{kind}：" in instruction for kind in selected)
+            rows = [{**item, "knowledgeIds": ["k1"], "answerSource": "source"} for item in examples]
+            return parse(json.dumps({"questions": rows, "hasMore": False}))
+
+        point = {"id": "p1", "title": "均值", "summary": "均值等于总和除以项数。", "keyPoints": ["两数均值位于数轴中点"], "importance": 1}
+        questions, warnings = await generate_questions(chat, [point], 3, selected, lambda **_: None)
+        assert [item["type"] for item in questions] == selected
+        assert [item["explanation"] for item in questions] == [item["explanation"] for item in examples]
+        assert all(item["knowledgeIds"] == ["p1"] and item["answerSource"] == "ai" for item in questions)
+        assert warnings == []
+
+    asyncio.run(run())
+
+
 def test_merge_and_title_links_dedupe_and_resolve():
     points = merge_points([], parse_points(json.dumps(POINTS))["points"])
     merge_points(points, [{**parse_points(json.dumps(POINTS))["points"][0], "keyPoints": ["新的要点"]}])

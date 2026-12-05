@@ -1,7 +1,11 @@
+import base64
 import json
+from io import BytesIO
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from server import ai_import, code_review, language_review
 from server.main import app
@@ -127,3 +131,118 @@ def test_parser_rejects_invalid_scores(score):
         language_review.parse_language_review(json.dumps({
             "score": score, "summary": "反馈", "referenceAnswer": "参考答复", "issues": [],
         }), "作答")
+
+
+def image_data_url(kind: str) -> str:
+    with BytesIO() as stream:
+        Image.new("RGB", (24, 24), "white").save(stream, format=kind)
+        return f"data:image/{kind.lower()};base64," + base64.b64encode(stream.getvalue()).decode()
+
+
+@pytest.fixture
+def visual_provider(monkeypatch):
+    settings = {"apiKey": "test-vision-key", "provider": "deepseek", "baseUrl": "https://api.example/v1",
+                "model": "configured-text-model", "codeReviewer": "ollama"}
+
+    class Store:
+        def get(self, *, secret):
+            assert secret
+            return dict(settings)
+
+    monkeypatch.setattr(language_review, "default_store", Store)
+    return settings
+
+
+def test_calculation_sends_question_and_answer_photos_directly_to_cloud(visual_provider, monkeypatch):
+    original = image_data_url("PNG")
+    student = image_data_url("JPEG")
+
+    def provider(request):
+        assert request.headers["Authorization"] == "Bearer test-vision-key"
+        assert request.url.path == "/v1/chat/completions"
+        body = json.loads(request.content)
+        assert body["model"] == "deepseek-flash"
+        messages = body["messages"]
+        assert "过程分" in messages[0]["content"]
+        text, original_label, original_part, answer_label, student_part, _ = messages[1]["content"]
+        assert json.loads(text["text"]) == {"type": "calculation", "stem": "求图形面积", "passage": "", "answer": "", "reference": ""}
+        assert original_label["text"] == "题干原图" and answer_label["text"] == "学生作答图"
+        assert original_part == {"type": "image_url", "image_url": {"url": original}}
+        assert student_part == {"type": "image_url", "image_url": {"url": student}}
+        content = json.dumps({"score": 65, "summary": "列式正确，最后一步计算有误。", "referenceAnswer": "3×5=15",
+                              "issues": [{"original": "", "suggestion": "将结果改为 15。", "reason": "笔迹第三行的乘积应为 15。"}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    make_client = httpx.AsyncClient
+    transport = httpx.MockTransport(provider)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: make_client(transport=transport, **kwargs))
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={
+            "type": "calculation", "stem": "求图形面积", "problemImage": original, "image": student,
+        })
+    assert response.status_code == 200
+    assert response.json()["score"] == 65 and response.json()["model"] == "deepseek-flash"
+    assert response.json()["issues"][0]["reason"] == "笔迹第三行的乘积应为 15。"
+
+
+def test_typed_proof_uses_vision_model_override_and_rubric(visual_provider, monkeypatch):
+    visual_provider["visionReviewApiModel"] = "cloud-vision"
+
+    async def chat(client, settings, system, parts, instruction, parse):
+        assert settings["generator"] == "api" and settings["model"] == "cloud-vision"
+        assert "接受不同有效证法" in system and "推理链" in system
+        text, = parts
+        assert text["type"] == "text" and json.loads(text["text"])["rubric"] == "写清楚奇偶性如何推出"
+        return parse('{"score":100,"summary":"论证完整","referenceAnswer":"用偶数的定义即可。","issues":[]}')
+
+    monkeypatch.setattr(ai_import, "chat_json", chat)
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={
+            "type": "proof", "stem": "证明两个偶数的和为偶数", "answer": "2a+2b=2(a+b)，故为偶数。",
+            "rubric": "写清楚奇偶性如何推出",
+        })
+    assert response.status_code == 200 and response.json()["model"] == "cloud-vision"
+
+
+def test_unreadable_drawing_returns_error_without_a_score(visual_provider, monkeypatch):
+    async def chat(client, settings, system, parts, instruction, parse):
+        assert "结构或几何关系" in system
+        assert parts[-1]["type"] == "image_url"
+        return parse('{"cannotGrade":true}')
+
+    monkeypatch.setattr(ai_import, "chat_json", chat)
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={
+            "type": "drawing", "stem": "画函数图像", "image": image_data_url("WEBP"),
+        })
+    assert response.status_code == 422 and "无法辨认" in response.json()["detail"]
+    assert "score" not in response.json()
+
+
+def test_vision_review_without_cloud_key_never_uses_the_ollama_grader(visual_provider, monkeypatch):
+    visual_provider["apiKey"] = ""
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("vision review should stop before contacting a grader")
+
+    monkeypatch.setattr(language_review, "reviewer_settings", unexpected)
+    monkeypatch.setattr(ai_import, "chat_json", unexpected)
+    with TestClient(app) as client:
+        response = client.post("/api/language/review", json={"type": "drawing", "stem": "画有向图", "image": image_data_url("PNG")})
+    assert response.status_code == 400 and "API Key" in response.json()["detail"]
+
+
+def test_vision_review_rejects_invalid_images_and_requires_student_work():
+    jpeg = image_data_url("JPEG")
+    jpeg_with_wrong_type = jpeg.replace("image/jpeg", "image/png", 1)
+    header, encoded = jpeg.split(",", 1)
+    truncated = header + "," + base64.b64encode(base64.b64decode(encoded)[:-10]).decode()
+    with TestClient(app) as client:
+        for upload in ("https://example.invalid/private-image", "data:image/png;base64,not-base64!", jpeg_with_wrong_type, truncated):
+            response = client.post("/api/language/review", json={"type": "proof", "stem": "证明引理", "image": upload})
+            assert response.status_code == 422 and upload not in response.text
+
+        response = client.post("/api/language/review", json={
+            "type": "drawing", "stem": "补全图形", "problemImage": image_data_url("PNG"), "answer": "添加一条边",
+        })
+        assert response.status_code == 422 and "作答" in response.json()["detail"]

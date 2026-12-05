@@ -7,6 +7,44 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server.ai_import import AiImportService, AiSettingsInput, chunk_text, create_ai_router, normalize_batch, normalize_source_labels
+from server.question_type_review import classify_question, parse_type_review
+
+
+@pytest.mark.parametrize(('letter', 'kind'), [('G', 'calculation'), ('H', 'drawing'), ('I', 'proof'), ('F', None)])
+def test_specialized_type_review_accepts_local_and_cloud_letters(letter, kind):
+    async def run():
+        call = {'token': f' {letter}', 'logprob': -0.2}
+
+        def handler(request):
+            payload = json.loads(request.content)
+            assert payload['options']['num_predict'] == 1
+            return httpx.Response(200, json={'logprobs': [{**call, 'top_logprobs': [call]}]})
+
+        async with httpx.AsyncClient(base_url='http://ollama.test', transport=httpx.MockTransport(handler)) as client:
+            assert await classify_question(client, {'stem': '数学作答题', 'options': []}) == kind
+
+    assert parse_type_review(json.dumps({'letter': letter})) == kind
+    asyncio.run(run())
+
+
+def test_specialized_import_preserves_formulas_and_separate_reference_material():
+    questions = [
+        {'type': 'calculation', 'stem': '计算 ∫₀¹ x² dx。', 'answer': '原函数 x³/3；代入上下限得 1/3。',
+         'explanation': '写对原函数与代入步骤各得一半分。', 'answerSource': 'source'},
+        {'type': 'drawing', 'stem': '根据给出的数据绘制散点图。', 'answer': '',
+         'warnings': ['原题附图不可辨认'], 'answerSource': 'missing'},
+        {'type': 'proof', 'stem': '设 n 为整数，证明 n(n+1) 是偶数。',
+         'answer': '连续整数 n 和 n+1 中一个是偶数，所以乘积是偶数。',
+         'explanation': '说明连续整数的奇偶性与整除关系。', 'answerSource': 'source'},
+    ]
+    parsed = normalize_batch(json.dumps({'questions': questions, 'hasMore': False}))['questions']
+    normalize_source_labels(parsed)
+    assert [q['sourceLabel'] for q in parsed] == ['计算题 1', '作图题 1', '证明题 1']
+    for source, question in zip(questions, parsed):
+        assert all(question[key] == source[key] for key in ('type', 'stem', 'answer', 'answerSource'))
+        assert question['explanation'] == source.get('explanation', '')
+        assert question['options'] == [] and question['blankAnswers'] == []
+    assert '原题附图不可辨认' in parsed[1]['warnings']
 
 
 def batch(answer='B', kind='choice'):

@@ -4,11 +4,14 @@ import { isReadingWritingQuestionType } from '../questions/questionTypes'
 export const annotatedAnswerMarker = /^\s*(?:参考答案|答案|回答|答|(?:reference\s+)?answer)\s*[:：]\s*(.*)$/i
 const sectionMarker = /^\s*[一二三四五六七八九十]+[、.．]\s*(单项选择|多项选择|选择|填空|判断|简答|编程|计算|论述)题/
 const numberedMarker = /^\s*(?:#{1,6}\s*)?\d+[.．、)]\s*(.+)$/
-const typeMap: Record<string, QuestionType> = { 单项选择: 'choice', 多项选择: 'choice', 选择: 'choice', 填空: 'blank', 判断: 'true_false', 简答: 'short', 编程: 'code', 计算: 'short', 论述: 'short' }
+const typeMap: Record<string, QuestionType> = { 单项选择: 'choice', 多项选择: 'choice', 选择: 'choice', 填空: 'blank', 判断: 'true_false', 简答: 'short', 编程: 'code', 计算: 'calculation', 论述: 'short' }
+const specializedSectionMarker = /^\s*(?:#{1,6}\s*)?(?:(?:[一二三四五六七八九十]+|\d+)[、.．)]\s*)?(?:(?:高数|高等数学|数学)\s*)?(计算|运算|作图|绘图|画图|证明)题\s*(?:[（(][^\n）)]*[）)])?\s*[:：]?\s*$/
+const specializedAnalysisMarker = /^\s*(?:参考解析|解析|解题思路|评分标准|评分要点|评分细则)\s*[:：]\s*(.*)$/
 const languageSectionMarker = /^\s*(?:#{1,6}\s*)?(?:(?:[一二三四五六七八九十]+|\d+)[、.．)]\s*)?(?:(?:Part|Section)\s+[A-Z\d]+[.：:\s]+)?(?:英语\s*|English\s+)?(词汇拼写|词汇题?|阅读理解题?|阅读题|完形填空题?|英汉互译|翻译题?|写作题?|作文|Vocabulary|Reading(?:\s+Comprehension)?|Cloze(?:\s+Test)?|Translation|Writing)\s*(?:[（(][^\n）)]*[）)])?\s*[:：]?\s*$/i
 const passageMarker = /^\s*(?:passage|text)\s+(?:\d+|[IVX]+|[A-Z])\s*[:：.]?\s*$/i
 const labels: Record<QuestionType, string> = {
   choice: '选择题', true_false: '判断题', blank: '填空题', short: '简答题', code: '编程题', cloze: '挖空题',
+  calculation: '计算题', drawing: '作图题', proof: '证明题',
   reading: '阅读理解', writing: '写作', passage_cloze: '完形填空', translation: '翻译', vocabulary: '词汇',
 }
 
@@ -24,8 +27,26 @@ function languageSectionType(line: string): ReadingWritingQuestionType | undefin
   return 'writing'
 }
 
-export function hasLanguageSections(text: string): boolean {
-  return text.split('\n').some((line) => languageSectionType(line) !== undefined)
+function specializedSectionType(line: string): QuestionType | undefined {
+  const heading = line.match(specializedSectionMarker)?.[1]
+  if (!heading) return undefined
+  if (heading === '证明') return 'proof'
+  return heading === '计算' || heading === '运算' ? 'calculation' : 'drawing'
+}
+
+export function specializedPromptType(line: string): QuestionType | undefined {
+  const prompt = (line.match(numberedMarker)?.[1] ?? line).trim().replace(/^请\s*/, '')
+  if (/^(?:作图|绘图|画图|画出|绘制|绘出)/.test(prompt)) return 'drawing'
+  if (/^(?:证明|求证|试证|证[:：])/.test(prompt)) return 'proof'
+  if (/^(?:计算(?!机)|求解|求出|求(?=函数|导数|极限|积分|下列|最大|最小|和|值|面积|体积|[:：\s]))/.test(prompt)) return 'calculation'
+}
+
+function isSpecializedType(type: QuestionType | undefined): boolean {
+  return type === 'calculation' || type === 'drawing' || type === 'proof'
+}
+
+export function hasAnnotatedSections(text: string): boolean {
+  return text.split('\n').some((line) => languageSectionType(line) || specializedSectionType(line))
 }
 
 export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
@@ -38,7 +59,7 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
 
   for (const line of text.split('\n')) {
     const section = line.match(sectionMarker)
-    const sectionType = languageSectionType(line) ?? (section ? typeMap[section[1]] : undefined)
+    const sectionType = languageSectionType(line) ?? specializedSectionType(line) ?? (section ? typeMap[section[1]] : undefined)
     if (sectionType) {
       if (current) blocks.push(current)
       current = undefined
@@ -83,17 +104,25 @@ export function parseAnnotatedQuestions(text: string): ParsedQuestion[] {
     if (isAnswer) answered = true
   }
   if (current) blocks.push(current)
-  return blocks.filter((block) => isReadingWritingQuestionType(block.hint) || block.lines.some((line) => annotatedAnswerMarker.test(line))).map(parseBlock)
+  return blocks.filter((block) => isReadingWritingQuestionType(block.hint) || isSpecializedType(block.hint)
+    || (!block.hint && specializedPromptType(block.lines[0] ?? ''))
+    || block.lines.some((line) => annotatedAnswerMarker.test(line))).map(parseBlock)
 }
 
 function parseBlock(block: Block, index: number): ParsedQuestion {
   const markerIndex = block.lines.findIndex((line) => annotatedAnswerMarker.test(line))
-  const before = (markerIndex < 0 ? block.lines : block.lines.slice(0, markerIndex)).filter((line) => line.trim())
+  const inferredType = specializedPromptType(block.lines[0] ?? '')
+  const analysisIndex = isSpecializedType(block.hint ?? inferredType)
+    ? block.lines.findIndex((line) => specializedAnalysisMarker.test(line)) : -1
+  const stemEnd = Math.min(markerIndex < 0 ? block.lines.length : markerIndex, analysisIndex < 0 ? block.lines.length : analysisIndex)
+  const before = block.lines.slice(0, stemEnd).filter((line) => line.trim())
   const first = before.shift()?.replace(/^\s*(?:#{1,6}\s*)?\d+[.．、)]\s*/, '').trim() ?? ''
-  const options = Array.from(before.join('\n').matchAll(/(?:^|\n|(?<=[^A-Za-z]))([A-H])\s*[.．、]\s*([\s\S]*?)(?=\s*[A-H]\s*[.．、]|$)/g))
+  const detectedOptions = Array.from(before.join('\n').matchAll(/(?:^|\n|(?<=[^A-Za-z]))([A-H])\s*[.．、]\s*([\s\S]*?)(?=\s*[A-H]\s*[.．、]|$)/g))
     .map((match) => ({ label: match[1], text: match[2].trim() }))
-  const rawAnswer = markerIndex < 0 ? '' : [block.lines[markerIndex].match(annotatedAnswerMarker)?.[1] ?? '', ...block.lines.slice(markerIndex + 1)].join('\n').trim()
-  const type = block.hint ?? (options.length >= 2 ? 'choice' : /^[√×]/.test(rawAnswer) ? 'true_false' : /_{2,}/.test(first) ? 'blank' : 'short')
+  const answerTail = block.lines.slice(markerIndex + 1, analysisIndex > markerIndex ? analysisIndex : undefined)
+  const rawAnswer = markerIndex < 0 ? '' : [block.lines[markerIndex].match(annotatedAnswerMarker)?.[1] ?? '', ...answerTail].join('\n').trim()
+  const type = block.hint ?? (detectedOptions.length >= 2 ? 'choice' : /^[√×]/.test(rawAnswer) ? 'true_false' : /_{2,}/.test(first) ? 'blank' : inferredType ?? 'short')
+  const options = isSpecializedType(type) ? [] : detectedOptions
   const choice = type === 'choice' || ((type === 'reading' || type === 'passage_cloze') && options.length >= 2)
   let answer = rawAnswer
   let explanation = ''
@@ -102,6 +131,11 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
     if (token) {
       answer = token[1].replace(/[\s、,，]/g, '').toUpperCase().replace('对', '√').replace('错', '×')
       explanation = rawAnswer.slice(token[0].length).trim().replace(/^[（(]([\s\S]*)[）)]$/, '$1')
+    }
+  } else if (isSpecializedType(type)) {
+    if (analysisIndex >= 0) {
+      const rubricTail = block.lines.slice(analysisIndex + 1, markerIndex > analysisIndex ? markerIndex : undefined)
+      explanation = [block.lines[analysisIndex].match(specializedAnalysisMarker)?.[1] ?? '', ...rubricTail].join('\n').trim()
     }
   } else if (type === 'blank') {
     const split = rawAnswer.search(/[\u3000\t]+[（(]| {2,}[（(]/)

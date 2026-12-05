@@ -3,9 +3,11 @@ import { computed, ref } from 'vue'
 import { Check, ChevronDown, RotateCcw, Swords, Trash2, Undo2 } from 'lucide-vue-next'
 import { useReviewStore } from '../stores/review'
 import QuestionReferenceLink from '../components/QuestionReferenceLink.vue'
+import MathAnswerView from '../components/MathAnswerView.vue'
 import { MISTAKE_REASONS, RESOLVE_STREAK } from '../services/mistakes/mistakeBook'
 import { isChoiceQuestion, visualQuestionTypeLabel } from '../services/questions/visualQuestion'
-import type { MistakeEntry, MistakeReason, ParsedQuestion, QuestionType } from '../types'
+import { isMathQuestionType } from '../services/questions/mathResponse'
+import type { MathQuestionType, MistakeEntry, MistakeReason, ParsedQuestion, QuestionType } from '../types'
 
 type StatusFilter = 'open' | 'resolved' | 'all'
 
@@ -191,7 +193,8 @@ function resetFilters() {
           <div v-else class="mistake-compare">
             <div class="mistake-compare__mine">
               <p class="section-label">你上次的答案</p>
-              <pre v-if="question(entry).type === 'code'">{{ answerText(entry.lastAnswer, question(entry)) }}</pre>
+              <MathAnswerView v-if="isMathQuestionType(question(entry).type)" :type="question(entry).type as MathQuestionType" :value="entry.lastAnswer" />
+              <pre v-else-if="question(entry).type === 'code'">{{ answerText(entry.lastAnswer, question(entry)) }}</pre>
               <p v-else>{{ answerText(entry.lastAnswer, question(entry)) }}</p>
             </div>
             <div class="mistake-compare__right">

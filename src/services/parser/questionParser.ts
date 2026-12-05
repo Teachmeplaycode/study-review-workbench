@@ -1,5 +1,5 @@
 import type { ParsedQuestion, QuestionOption, QuestionType } from '../../types'
-import { annotatedAnswerMarker, hasLanguageSections, parseAnnotatedQuestions } from './annotatedQuestions'
+import { annotatedAnswerMarker, hasAnnotatedSections, parseAnnotatedQuestions, specializedPromptType } from './annotatedQuestions'
 
 type Block = {
   title: string
@@ -32,7 +32,7 @@ const QUESTION_HINTS = [
 export function parseQuestions(input: string): ParsedQuestion[] {
   const text = normalizeSource(input)
   if (!text) return []
-  if (text.split('\n').some((line) => annotatedAnswerMarker.test(line)) || hasLanguageSections(text)) {
+  if (text.split('\n').some((line) => annotatedAnswerMarker.test(line)) || hasAnnotatedSections(text)) {
     const annotated = parseAnnotatedQuestions(text)
     if (annotated.length) return annotated
   }
@@ -65,7 +65,7 @@ function splitNumberedBlocks(text: string): Block[] {
     if (numbered) {
       if (current) blocks.push(current)
       current = {
-        title: cleanMarkdown(numbered[1]),
+        title: specializedPromptType(numbered[1]) ? numbered[1] : cleanMarkdown(numbered[1]),
         body: [],
         raw: line,
       }
@@ -94,16 +94,17 @@ function parseBlock(block: Block, index: number): ParsedQuestion {
   const contentAfterTitle = answerLineIndex >= 0 ? contentBeforeAnswer : nonEmptyBody
   const options = parseOptions(contentAfterTitle)
   const bodyWithoutOptions = stripOptionLines(contentAfterTitle)
-  const inferredAnswer = answerFromMarker || bodyWithoutOptions.join('\n').trim()
+  const specialty = options.length < 2 && specializedPromptType(block.title)
+  const inferredAnswer = specialty && answerLineIndex < 0 ? '' : answerFromMarker || bodyWithoutOptions.join('\n').trim()
   const type = inferType(block.title, options, inferredAnswer)
   const warnings = createWarnings(type, options, inferredAnswer)
 
   return {
     id: createId(index),
     type,
-    stem: cleanQuestionStem(block.title),
+    stem: specialty ? [block.title, ...contentBeforeAnswer].join('\n') : cleanQuestionStem(block.title),
     options,
-    answer: cleanAnswer(inferredAnswer),
+    answer: specialty ? inferredAnswer : cleanAnswer(inferredAnswer),
     raw: block.raw.trim(),
     confidence: confidenceFor(type, options, inferredAnswer, answerLineIndex >= 0),
     warnings,
@@ -206,7 +207,7 @@ function inferType(stem: string, options: QuestionOption[], answer: string): Que
   if (options.length >= 2) return 'choice'
   if (TRUE_FALSE_PATTERN.test(compactAnswer)) return 'true_false'
   if (BLANK_PATTERN.test(stem)) return 'blank'
-  return 'short'
+  return specializedPromptType(stem) ?? 'short'
 }
 
 function createWarnings(type: QuestionType, options: QuestionOption[], answer: string): string[] {

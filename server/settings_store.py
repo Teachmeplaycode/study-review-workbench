@@ -19,7 +19,7 @@ from .ocr_core import RUNTIME_ROOT
 PROVIDERS = {"deepseek", "openai"}
 GENERATORS = {"api", "ollama"}
 ROLE_PROVIDERS = ("generator", "assistProvider", "completionProvider", "typeReviewProvider", "codeReviewer")
-API_MODEL_OVERRIDES = ("assistApiModel", "completionApiModel", "typeReviewApiModel", "reviewApiModel")
+API_MODEL_OVERRIDES = ("assistApiModel", "completionApiModel", "typeReviewApiModel", "reviewApiModel", "visionReviewApiModel")
 MODEL_PATTERN = re.compile(r"^[\w./:@+-]{1,120}$")
 URL_PATTERN = re.compile(r"^https?://[^\s/$.?#][^\s]*$")
 

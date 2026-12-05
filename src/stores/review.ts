@@ -124,10 +124,10 @@ export const useReviewStore = defineStore('review', {
   actions: {
     async init() {
       this.recentSets = await listStudySets()
-      const draft = readQuizDraft()
+      const draft = await readQuizDraft()
       const studySet = this.recentSets.find((item) => item.id === draft?.studySetId)
       if (draft && studySet) {
-        await this.loadStudySet(studySet)
+        await this.loadStudySet(studySet, true)
         this.quizQuestions = draft.questions.filter((question) => !needsReadingPassage(question, studySet.origin))
         if (this.quizQuestions.length) {
           this.answers = draft.answers
@@ -397,11 +397,11 @@ export const useReviewStore = defineStore('review', {
       return studySet
     },
 
-    async loadStudySet(studySet: StudySet) {
+    async loadStudySet(studySet: StudySet, restoringDraft = false) {
       this.stopOcrPolling()
       this.browserOcrDraft = null
       this.browserOcrMessage = ''
-      clearQuizDraft()
+      if (!restoringDraft) void clearQuizDraft()
       this.quizQuestions = []
       this.results = []
       this.latestAttempt = null
@@ -431,7 +431,7 @@ export const useReviewStore = defineStore('review', {
     },
 
     async clearRecentSets() {
-      clearQuizDraft()
+      await clearQuizDraft()
       await clearStudySets()
       this.recentSets = []
       this.setSummaries = {}
@@ -460,7 +460,7 @@ export const useReviewStore = defineStore('review', {
         if (this.currentSet?.id === id && activeOcr?.status === 'processing' && activeOcr.jobId) this.startOcrPolling(activeOcr.jobId)
         throw cause
       }
-      if (readQuizDraft()?.studySetId === id) clearQuizDraft()
+      await clearQuizDraft(id)
       if (this.currentSet?.id === id) this.resetActiveStudySet()
       this.recentSets = this.recentSets.filter((set) => set.id !== id)
       delete this.setSummaries[id]
@@ -983,7 +983,7 @@ export const useReviewStore = defineStore('review', {
         this.reviewStats = stats
         await this.afterRound(results, masteryBefore, createdAt)
         this.unlockTo(4)
-        clearQuizDraft()
+        await clearQuizDraft(studySetId)
       } catch (error) {
         this.error = error instanceof Error ? error.message : '保存作答失败，请重试'
       } finally {
@@ -1000,7 +1000,10 @@ export const useReviewStore = defineStore('review', {
         for (let start = 0; start < candidates.length; start += 2) {
           if (!isCurrent()) return
           const batch = candidates.slice(start, start + 2)
-          const reviews = await Promise.allSettled(batch.map(requestLanguageReview))
+          const reviews = await Promise.allSettled(batch.map((result) => {
+            const visual = result.question.visual
+            return requestLanguageReview(result, visual ? this.assetUrls[visual.assetId] : undefined)
+          }))
           if (!isCurrent()) return
           reviews.forEach((review, index) => {
             const result = batch[index]
@@ -1068,14 +1071,15 @@ export const useReviewStore = defineStore('review', {
       }
     },
 
-    persistQuizDraft() {
+    async persistQuizDraft() {
       if (!this.currentSet || !this.quizQuestions.length || this.slideIndex !== 3) return
-      const saved = writeQuizDraft({
+      const questions = this.quizQuestions
+      const saved = await writeQuizDraft({
         studySetId: this.currentSet.id, questions: this.quizQuestions, answers: this.answers,
         codeSubmissions: this.codeSubmissions, codeReviews: this.codeReviews, codeLanguages: this.codeLanguages, hintUsage: this.hintUsage,
         activeQuestionIndex: this.activeQuestionIndex, config: this.quizConfig,
       })
-      this.draftSaveError = saved ? '' : '浏览器存储空间不足，本轮进度暂未自动保存'
+      if (this.quizQuestions === questions) this.draftSaveError = saved ? '' : '浏览器存储空间不足，本轮进度暂未自动保存'
     },
 
     async selfAssessResult(questionId: string, status: 'correct' | 'review' | 'wrong') {

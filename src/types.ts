@@ -1,10 +1,13 @@
 export const READING_WRITING_QUESTION_TYPES = ['reading', 'writing', 'passage_cloze', 'translation', 'vocabulary'] as const
-export const PRACTICE_QUESTION_TYPES = ['choice', 'true_false', 'blank', 'short', 'code', ...READING_WRITING_QUESTION_TYPES] as const
+export const MATH_QUESTION_TYPES = ['calculation', 'drawing', 'proof'] as const
+export const PRACTICE_QUESTION_TYPES = ['choice', 'true_false', 'blank', 'short', 'code', ...MATH_QUESTION_TYPES, ...READING_WRITING_QUESTION_TYPES] as const
 export const QUESTION_TYPES = [...PRACTICE_QUESTION_TYPES, 'cloze'] as const
 
 export type QuestionType = (typeof QUESTION_TYPES)[number]
 
 export type ReadingWritingQuestionType = (typeof READING_WRITING_QUESTION_TYPES)[number]
+export type MathQuestionType = (typeof MATH_QUESTION_TYPES)[number]
+export type MathResponse = [result: string, working: string, image: string]
 
 export type QuestionOption = {
   label: string
@@ -320,6 +323,7 @@ export type AiSettings = {
   codeReviewer: 'api' | 'ollama'
   codeReviewModel: string
   reviewApiModel: string
+  visionReviewApiModel: string
   /** Handwritten-exam mode: run code without imports by adding the ones it uses. */
   autoImports: boolean
   /** Allow checking knowledge points against the web through DeepSeek's Search API. */
